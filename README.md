@@ -8,31 +8,37 @@
 
 # DeskDive Laser
 
-**Point at it. Say “click this.” Keep talking.**
+**You talk and point. DeskDive talks and acts.**
 
-To our knowledge, this is the first full-duplex computer-use agent that lets you point with your mouse while the agent keeps control of the system cursor.
-
-[**Point to a paper · 32s**](assets/demo-195910.mp4) &nbsp; · &nbsp; [**Select a target by voice · 40s**](assets/demo-182321.mp4)
-
-Both demos include audio and were recorded in 4K.
-
-Hold **F8** and move your mouse to point at a button, chart, or line of text. A red laser dot follows your hand while DeskDive can keep moving the system cursor. Say “click this” or “what does this mean?” without having to describe where it is. Release **F8** to use your mouse normally. Pointing alone never requests a click.
-
-**Windows · Gemini Live · Experimental**
-
-This fork builds on [DeskDive](https://github.com/lymvista/DeskDive) v0.4.0. Build this branch from source for the laser feature. The upstream downloads below do not include it.
+[简体中文](README.zh-CN.md) · [Design and safety](docs/laser-pointer.md) · Windows · Gemini Live · Experimental
 
 </div>
 
+The symbol you want explained is often the one you don’t know how to name. Hold **F8**, circle an equation with your mouse, and ask “What does this term mean?” A red dot follows your hand while DeskDive keeps control of the system cursor.
+
+This brings full-duplex conversation to the screen. While DeskDive explains a trend, point at a spike and ask “Why here?” When several buttons look alike, point and say “Click this” without counting rows or describing the layout.
+
+To our knowledge, this is the first full-duplex computer-use agent that lets you point with your mouse while the agent keeps control of the system cursor.
+
+| [▶ Ask about an equation · 32s](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [▶ Point and say “click this” · 40s](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
+|:---:|:---:|
+| [![Red laser circling equation (4)](assets/laser-paper.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [![Red laser circling target C](assets/laser-target.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
+
+**Both demos were recorded and verified on Windows with Gemini Live. Linux and macOS have not been tested.** The prototype implements laser input and rendering on Windows only. Click either preview to download the full 4K MP4 with audio.
+
+### Why hold F8?
+
+The laser is off by default. Once enabled, it redirects mouse movement **only while you physically hold F8**. Release it to restore normal input, then move past the usual threshold to take over. Release alone does not pause automation. Pointing alone cannot click or approve a local confirmation.
+
+**Check the system cursor before clicking.** A click or scroll ends pointing and acts at the system cursor, which may be far from the dot. Press Esc twice or use HUD Stop to stop the session. Recordings can show the dot, and live model frames may retain the mark for up to three seconds after release.
+
 ### Try the laser pointer
 
-On Windows, run `$env:DESKDIVE_LASER = "1"` in PowerShell, set `GEMINI_API_KEY` in your session and run `cargo run --release --locked -- run` from this repository. Live mode sends microphone audio and desktop frames to Google and may incur charges.
+This fork builds on [DeskDive](https://github.com/lymvista/DeskDive) v0.4.0. Build the `laser` branch on Windows. The upstream downloads below do not include this feature. Linux and macOS retain upstream behavior.
 
-1. Hold **F8** before speaking. Rest the dot on your target for about a second so it appears in a video frame.
-2. Say **“Click this.”** Keep pointing until the agent responds. A small or moving target can be misidentified.
-3. Release **F8** to regain normal mouse control. Physical clicks and scrolling end pointing and act at the system cursor. Press **Esc twice** to stop.
+In PowerShell, set `$env:DESKDIVE_LASER = "1"`, set `GEMINI_API_KEY` in your session and run `cargo run --release --locked -- run` from the repository. To enable pointing persistently, set `laser_pointer = true` under `[ui]` in your config. Live mode sends microphone audio and desktop frames to Google and may incur charges.
 
-The laser can appear in desktop recordings. To enable it persistently, set `laser_pointer = true` under `[ui]` in your config. Linux and macOS retain upstream behavior.
+Hold F8 and rest the dot on your target for about a second before speaking. Keep pointing until the agent responds. The model can misidentify small or moving targets.
 
 <div align="center">
 

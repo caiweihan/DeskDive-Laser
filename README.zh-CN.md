@@ -8,23 +8,37 @@
 
 # DeskDive Laser
 
-**指着屏幕说「点击这个」，不用再描述它在哪里。**
+**你边说边指，DeskDive 边讲边操作。**
 
-据我们所知，这是首个让用户用鼠标指示屏幕内容、同时让智能体继续控制系统光标的全双工 Computer Use Agent。
-
-[**指着论文提问 · 32 秒**](assets/demo-195910.mp4) &nbsp; · &nbsp; [**指向目标并语音点击 · 40 秒**](assets/demo-182321.mp4)
-
-两段演示均为 4K 录屏，含声音。
-
-按住 **F8** 移动鼠标，用红点指向按钮、图表或一行文字。你可以直接问「这里是什么意思？」或说「点击这个」。松开 **F8** 恢复普通鼠标操作。单纯指向不会触发点击。
+[English](README.md) · [设计与安全说明](docs/laser-pointer.zh-CN.md) · Windows · Gemini Live · 实验功能
 
 </div>
 
+读论文时，最想问的往往是那个叫不出名字的符号。按住 **F8**，用鼠标圈出公式，直接问「这一项是什么意思？」。红点跟着你的手走，DeskDive 仍然可以移动系统光标。
+
+这让全双工对话自然延伸到了屏幕上。听它分析趋势时，你可以随时指着图表问「这里为什么陡升？」。面对一排相似的按钮，指一下说「点击这个」就能省去描述行列位置的麻烦。
+
+据我们所知，这是首个让用户用鼠标指示屏幕内容、同时让智能体继续控制系统光标的全双工 Computer Use Agent。
+
+| [▶ 指着论文公式提问 · 32 秒](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [▶ 指向目标，说「点击这个」· 40 秒](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
+|:---:|:---:|
+| [![红色激光笔圈出公式（4）](assets/laser-paper.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [![红色激光笔圈出目标 C](assets/laser-target.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
+
+**两段演示均在 Windows 上使用 Gemini Live 录制并验证。Linux 和 macOS 尚未验证。** 当前原型仅在 Windows 上实现了激光笔输入与显示。点击动图可下载带声音的完整 4K MP4。
+
+### 为什么要按住 F8？
+
+激光笔默认关闭。启用后，**只有持续按住实体 F8** 才能用鼠标指示。松开后立刻恢复普通鼠标操作，再移动超过原有阈值就能接管。单纯松开不会暂停任务。指向本身不会点击，也不能代替本地安全确认。
+
+**注意系统光标的位置。** 点击或滚动会结束指示，作用于系统光标所在位置，它可能离红点很远。连按两次 Esc 或点击悬浮栏 Stop 可停止任务。录屏可以拍到红点，模型画面在松开后最多还会保留标记三秒。
+
 ### 体验激光笔
 
-本分支基于 [DeskDive](https://github.com/lymvista/DeskDive) v0.4.0。激光笔目前支持 Windows 与 Gemini Live。请从本分支构建，下方上游发布包不含此功能。在 PowerShell 运行 `$env:DESKDIVE_LASER = "1"`，设置 `GEMINI_API_KEY` 后运行 `cargo run --release --locked -- run`。麦克风音频和桌面画面会发送给 Google，可能产生费用。
+本分支基于 [DeskDive](https://github.com/lymvista/DeskDive) v0.4.0。请在 Windows 上从 `laser` 分支构建，下方上游安装包不含此功能。Linux 和 macOS 保留原有行为。
 
-先按住 F8 指向目标，停留约一秒后说话，保持指向直到智能体回应。小目标或移动目标可能识别错误。物理点击或滚动会结束指向并作用于系统光标所在位置，连按两次 Esc 可停止。桌面录屏可以捕获激光笔。也可在配置 `[ui]` 中设置 `laser_pointer = true` 长期开启。
+在 PowerShell 中设置 `$env:DESKDIVE_LASER = "1"`，在当前会话设置 `GEMINI_API_KEY`，然后从仓库目录运行 `cargo run --release --locked -- run`。也可以在配置文件的 `[ui]` 下设置 `laser_pointer = true` 长期开启。实时模式会将麦克风音频和桌面画面发送给 Google，可能产生费用。
+
+先按住 F8，在目标上停留约一秒再开口，保持指向直到智能体回应。模型可能认错细小或移动中的目标。
 
 <div align="center">
 

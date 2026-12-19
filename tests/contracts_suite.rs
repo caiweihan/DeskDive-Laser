@@ -179,6 +179,7 @@ fn v1_settings_default_safely_and_round_trip_named_routes() {
         hud_anchor = "bottom-right"
         hud_style = "tray-only"
         motion_trail = true
+        laser_pointer = true
         onboarding_completed = true
         [memory]
         enabled = true
@@ -217,6 +218,8 @@ fn v1_settings_default_safely_and_round_trip_named_routes() {
     assert_eq!(config.control.max_session_micro_usd, Some(10_000_000));
     assert_eq!(config.memory.profile.as_str(), "project-1");
     assert!(config.ui.motion_trail && config.ui.onboarding_completed);
+    assert!(config.ui.laser_pointer);
+    assert!(!AppConfig::default().ui.laser_pointer);
     assert_eq!(config.uplinks["editor"].kind, UplinkKind::Acp);
     assert!(!config.uplinks["editor"].enabled);
     let runtime = deskdive::control::ControlConfig::from(&config.control);

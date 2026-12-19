@@ -115,6 +115,8 @@ msg_keys! {
     Ready,
     StatusReady,
     StatusListening,
+    LaserReady,
+    LaserListening,
     StatusRunning,
     StatusPaused,
     StatusStopped,
@@ -505,8 +507,8 @@ mod tests {
     }
 
     #[test]
-    fn all_326_keys_have_clean_translations_and_ascii_fallbacks() {
-        assert_eq!(MsgKey::ALL.len(), 326);
+    fn all_keys_have_clean_translations_and_ascii_fallbacks() {
+        assert_eq!(MsgKey::ALL.len(), 328);
         for &key in MsgKey::ALL {
             let expected_slots = slots(I18nCatalog::new(Locale::En).text(key));
             for locale in Locale::ALL {

@@ -247,6 +247,7 @@ pub struct UiSettings {
     pub hud_scale: Option<f32>,
     pub skin: SkinId,
     pub motion_trail: bool,
+    pub laser_pointer: bool,
     pub hud_anchor: HudAnchor,
     pub hud_style: HudStyle,
     pub onboarding_completed: bool,

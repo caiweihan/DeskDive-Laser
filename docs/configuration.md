@@ -42,6 +42,7 @@ action_block_enabled = false
 [ui]
 locale = "en"
 hud_scale = 1.0
+laser_pointer = false
 ```
 
 ## Explicit model IDs (no hidden stale defaults)
@@ -88,6 +89,7 @@ Under `[ui]`:
 - `locale`: `"en"`, `"zh-cn"`, `"ja"`, `"ko"`, `"es"`, `"pt-br"`
 - `hud_style`: `"pill"`, `"companion"`, `"tray_only"`
 - `hud_anchor`: `"top_left"`, `"top_right"`, `"middle_left"`, `"middle_right"`, `"bottom_left"`, `"bottom_right"`
+- `laser_pointer` (Windows, off by default): hold F8 and move the mouse to point with a red dot while the agent retains the system cursor. Point before speaking and release F8 to resume normal input. A physical click or scroll ends pointing and acts at the system cursor. Double Escape still stops the session. The dot may appear in screen recordings and live model frames. Set `DESKDIVE_LASER=1` or `0` to override this setting for one process.
 - `hud_scale`: `0.5` to `3.0`
 
 These preferences can be changed persistently in `deskdive ui` (`4 System`) or by editing `deskdive.toml`, and temporarily overridden per command via `--locale`, `--hud-style`, `--hud-anchor`, `--hud-scale`, and `--skin`.

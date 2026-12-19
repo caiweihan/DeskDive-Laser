@@ -26,6 +26,8 @@ action_block_enabled = false
 [ui]
 locale = "en"
 hud_scale = 1.0
+# Windows only. Hold F8 to point without moving the system cursor.
+laser_pointer = false
 
 # --- Optional provider templates (uncomment and select in [routing]) ---
 

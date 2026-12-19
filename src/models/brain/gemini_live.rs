@@ -82,6 +82,18 @@ impl Live {
 fn gemini_declarations(mut tools: Vec<Value>) -> Vec<Value> {
     for decl in &mut tools {
         tools::strip_additional_properties(decl);
+        #[cfg(target_os = "windows")]
+        if crate::laser::enabled()
+            && matches!(
+                decl["name"].as_str(),
+                Some("move" | "click" | "drag" | "scroll" | "inspect")
+            )
+            && let Value::String(description) = &mut decl["description"]
+        {
+            description.push_str(
+                " For spatial references like 'this' or 'here' in any language, prefer the target under the user's red laser dot with a white rim, if visible, over the system cursor. Pointing alone requests no action.",
+            );
+        }
     }
     tools
 }

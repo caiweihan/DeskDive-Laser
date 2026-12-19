@@ -204,6 +204,11 @@ impl Cli {
                 .or_else(|| ui.locale.as_deref().and_then(Locale::from_tag))
                 .unwrap_or_else(Locale::detect_system),
             monitor_id: config.control.monitor_id.clone(),
+            laser_pointer: match std::env::var("DESKDIVE_LASER").as_deref() {
+                Ok("1") => true,
+                Ok("0") => false,
+                _ => ui.laser_pointer,
+            },
         }
     }
 }

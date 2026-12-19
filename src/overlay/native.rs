@@ -173,7 +173,14 @@ impl NativeOverlay {
     }
 
     pub fn with_options(options: HudOptions) -> ResultOf<Self> {
-        Self::start(Windows::new, options)
+        #[cfg(target_os = "windows")]
+        let create = {
+            let laser = options.laser_pointer;
+            move || Windows::new(laser)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let create = Windows::new;
+        Self::start(create, options)
     }
 
     #[cfg(all(target_os = "linux", feature = "wayland"))]

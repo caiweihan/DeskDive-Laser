@@ -772,6 +772,15 @@ impl Session {
 
     fn admit_latest(&mut self) {
         if let Some((observation, revision)) = self.latest.take() {
+            const VIDEO_LIMIT: u32 = 1024;
+            #[cfg(target_os = "windows")]
+            let observation = if let Some(mark) = crate::laser::snapshot(true) {
+                let mut marked = observation;
+                mark.composite(&mut marked, VIDEO_LIMIT);
+                marked
+            } else {
+                observation
+            };
             let decision = self.gate.observe(&observation);
             let skip = !decision.send_frame
                 && decision.reason == FrameReason::Unchanged
@@ -785,7 +794,7 @@ impl Session {
                         if skip {
                             Ok(None)
                         } else {
-                            media::realtime_jpeg(observation.frame, 1024)
+                            media::realtime_jpeg(observation.frame, VIDEO_LIMIT)
                                 .await
                                 .map(Some)
                         },

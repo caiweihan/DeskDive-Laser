@@ -128,6 +128,7 @@ pub struct HudOptions {
     pub skin: crate::config::SkinId,
     pub locale: crate::i18n::Locale,
     pub monitor_id: Option<String>,
+    pub laser_pointer: bool,
 }
 
 impl Default for HudOptions {
@@ -140,6 +141,7 @@ impl Default for HudOptions {
             skin: crate::config::SkinId::default(),
             locale: crate::i18n::Locale::default(),
             monitor_id: None,
+            laser_pointer: false,
         }
     }
 }

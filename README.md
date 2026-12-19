@@ -6,7 +6,37 @@
   <img alt="DeskDive" src="assets/deskdive-logo-light.png" width="300">
 </picture>
 
-# DeskDive
+# DeskDive Laser
+
+**Point at it. Say “click this.” Keep talking.**
+
+To our knowledge, this is the first full-duplex computer-use agent that lets you point with your mouse while the agent keeps control of the system cursor.
+
+[**Point to a paper · 32s**](assets/demo-195910.mp4) &nbsp; · &nbsp; [**Select a target by voice · 40s**](assets/demo-182321.mp4)
+
+Both demos include audio and were recorded in 4K.
+
+Hold **F8** and move your mouse to point at a button, chart, or line of text. A red laser dot follows your hand while DeskDive can keep moving the system cursor. Say “click this” or “what does this mean?” without having to describe where it is. Release **F8** to use your mouse normally. Pointing alone never requests a click.
+
+**Windows · Gemini Live · Experimental**
+
+This fork builds on [DeskDive](https://github.com/lymvista/DeskDive) v0.4.0. Build this branch from source for the laser feature. The upstream downloads below do not include it.
+
+</div>
+
+### Try the laser pointer
+
+On Windows, run `$env:DESKDIVE_LASER = "1"` in PowerShell, set `GEMINI_API_KEY` in your session and run `cargo run --release --locked -- run` from this repository. Live mode sends microphone audio and desktop frames to Google and may incur charges.
+
+1. Hold **F8** before speaking. Rest the dot on your target for about a second so it appears in a video frame.
+2. Say **“Click this.”** Keep pointing until the agent responds. A small or moving target can be misidentified.
+3. Release **F8** to regain normal mouse control. Physical clicks and scrolling end pointing and act at the system cursor. Press **Esc twice** to stop.
+
+The laser can appear in desktop recordings. To enable it persistently, set `laser_pointer = true` under `[ui]` in your config. Linux and macOS retain upstream behavior.
+
+<div align="center">
+
+## Upstream DeskDive
 
 **Native Rust open-source desktop control for Linux, macOS, and Windows.**
 **Any model. One ~14–18 MB binary. Instant physical takeover and local confirmation.**

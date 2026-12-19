@@ -6,7 +6,29 @@
   <img alt="DeskDive" src="assets/deskdive-logo-light.png" width="300">
 </picture>
 
-# DeskDive
+# DeskDive Laser
+
+**指着屏幕说「点击这个」，不用再描述它在哪里。**
+
+据我们所知，这是首个让用户用鼠标指示屏幕内容、同时让智能体继续控制系统光标的全双工 Computer Use Agent。
+
+[**指着论文提问 · 32 秒**](assets/demo-195910.mp4) &nbsp; · &nbsp; [**指向目标并语音点击 · 40 秒**](assets/demo-182321.mp4)
+
+两段演示均为 4K 录屏，含声音。
+
+按住 **F8** 移动鼠标，用红点指向按钮、图表或一行文字。你可以直接问「这里是什么意思？」或说「点击这个」。松开 **F8** 恢复普通鼠标操作。单纯指向不会触发点击。
+
+</div>
+
+### 体验激光笔
+
+本分支基于 [DeskDive](https://github.com/lymvista/DeskDive) v0.4.0。激光笔目前支持 Windows 与 Gemini Live。请从本分支构建，下方上游发布包不含此功能。在 PowerShell 运行 `$env:DESKDIVE_LASER = "1"`，设置 `GEMINI_API_KEY` 后运行 `cargo run --release --locked -- run`。麦克风音频和桌面画面会发送给 Google，可能产生费用。
+
+先按住 F8 指向目标，停留约一秒后说话，保持指向直到智能体回应。小目标或移动目标可能识别错误。物理点击或滚动会结束指向并作用于系统光标所在位置，连按两次 Esc 可停止。桌面录屏可以捕获激光笔。也可在配置 `[ui]` 中设置 `laser_pointer = true` 长期开启。
+
+<div align="center">
+
+## 原项目 DeskDive
 
 **原生 Rust 编写的开源跨平台桌面控制工具，支持 Linux、macOS 和 Windows。**
 **单个 14–18 MB 可执行文件，支持接入任意模型，物理键鼠输入立即暂停，高危操作本地确认。**

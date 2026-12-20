@@ -20,11 +20,11 @@
 
 据我们所知，这是首个让用户用鼠标指示屏幕内容、同时让智能体继续控制系统光标的全双工 Computer Use Agent。
 
-| [▶ 指着论文公式提问 · 32 秒](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [▶ 指向目标，说「点击这个」· 40 秒](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
+| [▶ 指着论文公式提问 · 49 秒](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [▶ 指向目标，说「点击这个」· 40 秒](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
 |:---:|:---:|
-| [![红色激光笔圈出公式（4）](assets/laser-paper.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [![红色激光笔圈出目标 C](assets/laser-target.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
+| [![红色激光笔圈出公式（3）](assets/laser-paper.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [![红色激光笔圈出目标 C](assets/laser-target.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
 
-**两段演示均使用 v0.4.0 原型在 Windows 上录制和验证。** 当前代码已合入 v0.4.1。激光笔仅支持 Windows，Linux 和 macOS 尚未验证。点击动图可下载带声音的 4K MP4。
+**两段演示均在 Windows 上使用 Gemini Live 录制。** 论文演示使用适配 v0.4.1 的新版。约第 26 秒，页面保持静止，用户用红色激光笔圈出公式（3）。点击演示保留了 v0.4.0 原型的实测录像。点击动图可查看带声音的 4K 原视频。激光笔目前仅支持 Windows，Linux 和 macOS 尚未测试。
 
 ### 为什么要按住 F8？
 

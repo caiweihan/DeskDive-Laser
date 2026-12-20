@@ -10,11 +10,11 @@ One of my favorite things about DeskDive is that I can jump in while it’s spea
 
 To our knowledge, this would make DeskDive the first full-duplex computer-use agent that lets you point with your mouse while the agent keeps control of the system cursor. That could set DeskDive apart from other open-source agents. You can see the difference in a single gesture.
 
-| [▶ Ask about an equation · 32s](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [▶ Point and say “click this” · 40s](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
+| [▶ Ask about an equation · 49s](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [▶ Point and say “click this” · 40s](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
 |:---:|:---:|
-| [![Red laser circling equation (4)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/laser-paper.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [![Red laser circling target C](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/laser-target.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
+| [![Red laser circling equation (3)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/laser-paper.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [![Red laser circling target C](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/laser-target.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
 
-**Both demos were recorded and verified on Windows with the v0.4.0 prototype and Gemini Live.** The current code includes v0.4.1. Laser input and rendering are Windows-only. Linux and macOS have not been tested. Click either preview for the full 4K MP4 with audio.
+**Recorded on Windows with Gemini Live.** The paper demo uses the updated v0.4.1 build. At 0:26, the reader circles equation (3) while the page stays still. The click demo uses the v0.4.0 prototype. Click either preview for the full 4K recording with audio. Native pointing is currently Windows-only. Linux and macOS have not been tested.
 
 ## Proposed behavior & architectural fit
 

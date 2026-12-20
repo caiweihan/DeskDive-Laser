@@ -104,6 +104,7 @@ pub(super) struct Owner {
     capture_request: CaptureRequest,
     token: CancellationToken,
     config: ControlConfig,
+    brain_timeout: Duration,
     desktop: Arc<dyn DesktopBackend>,
     overlay: Arc<dyn Overlay>,
     audio: Option<Arc<dyn AudioBackend>>,
@@ -212,6 +213,7 @@ impl Owner {
             last: None,
             client_observation: None,
             capture_request: config.capture.clone(),
+            brain_timeout: models.brain.turn_timeout().unwrap_or(config.model_timeout),
             config,
             desktop,
             overlay,
@@ -301,11 +303,12 @@ impl Owner {
                 let _ = self.events.send(SessionEvent::State(state));
                 self.refresh_local_panel();
             }
-            let deadline = self
-                .pending
-                .as_ref()
-                .map(|review| review.prompt.deadline)
-                .or_else(|| self.dialogue.as_ref().and_then(|brain| brain.deadline));
+            let deadline = match &self.pending {
+                // Preparation has its own cancellable work deadline. Neither the
+                // turn timer nor the review timer runs while the card is drawing.
+                Some(review) => review.pin.as_ref().map(|_| review.prompt.deadline),
+                None => self.dialogue.as_ref().and_then(|brain| brain.deadline),
+            };
             let backlogged = self.dialogue.as_ref().and_then(Dialogue::backlogged);
             let has_pending = self.pending.is_some();
             let can_request = self.job.is_none();
@@ -377,8 +380,14 @@ impl Owner {
                         self.job = None;
                         self.active_command = None;
                         self.review_observation = match completion {
-                            Completion::Admitted(_, _, Ok(AdmissionDecision::Review { .. })) => self.status.observation_id,
-                            Completion::Proposed(..) | Completion::Rechecked(..) => self.review_observation,
+                            Completion::Admitted(_, _, Ok(AdmissionDecision::Review { .. }))
+                                if self.overlay.supports_confirmation() =>
+                            {
+                                self.status.observation_id
+                            }
+                            Completion::Proposed(..) | Completion::Rechecked(..) => {
+                                self.review_observation
+                            }
                             _ => None,
                         };
                         if let Completion::Observed(reply, Err(error)) = completion {
@@ -780,6 +789,7 @@ impl Owner {
                     let _ = self.interrupt(Paused).await;
                 }
             }
+            StartRecording | StopRecording => return,
             Resume => {
                 let _ = self.resume().await;
             }
@@ -936,8 +946,18 @@ impl Owner {
                         (work, Completion::Submitted(reply, None, None, result))
                     }));
                 }
-                Ok(AdmissionDecision::Review { review_id, deadline }) => {
-                    self.propose(update, reply, review_id, deadline);
+                Ok(AdmissionDecision::Review { review_id }) => {
+                    if !self.overlay.supports_confirmation() {
+                        self.finish_step(
+                            reply,
+                            None,
+                            Ok(ResultMsg::Failed(
+                                crate::ui_copy::ERR_REVIEW_UNAVAILABLE.into(),
+                            )),
+                        );
+                        return;
+                    }
+                    self.propose(update, reply, review_id);
                 }
                 Ok(AdmissionDecision::Block(reason)) => {
                     self.finish_step(reply, None, Ok(ResultMsg::Failed(reason)));
@@ -949,7 +969,10 @@ impl Owner {
             },
             Completion::Proposed(reply, result) => {
                 let result = result.map(|pin| {
-                    self.pending.as_mut().expect("active proposal").pin = Some(pin);
+                    // Both the trusted presentation and its HUD update have returned.
+                    let pending = self.pending.as_mut().expect("active proposal");
+                    pending.prompt.deadline = Instant::now() + self.config.review_timeout;
+                    pending.pin = Some(pin);
                 });
                 if let Err(error) = &result {
                     self.pause_with_error(error).await;
@@ -1299,7 +1322,6 @@ impl Owner {
         self.active_command = reply.active_tool();
         let admission = admission::SafetyAdmission {
             review_id: self.status.next_seq - 1,
-            timeout: self.config.review_timeout,
             repeated: reply.tool.is_some()
                 && gate::acts_on_desktop(&update)
                 && self.repeats.blocks(&update),
@@ -1369,12 +1391,14 @@ impl Owner {
                 let acts = gate::acts_on_desktop(&update);
                 let is_move = matches!(update, Update::Ready(Action::Move { .. }));
                 let waits = matches!(update, Update::Ready(Action::Wait(_)));
-                let before = if acts {
+                let mut before = if acts {
                     Some(work.before().await?)
                 } else {
                     None
                 };
-                let result = work.execute(update, instant, pin.as_ref()).await?;
+                let result = work
+                    .execute(update, instant, pin.as_ref(), before.as_mut())
+                    .await?;
                 if instant {
                     work.last = None;
                     return Ok(result);

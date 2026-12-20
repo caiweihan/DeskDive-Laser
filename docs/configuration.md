@@ -47,7 +47,7 @@ laser_pointer = false
 
 ## Explicit model IDs (no hidden stale defaults)
 
-In `v0.4.0`, generic and local provider kinds do **not** silently inject hardcoded legacy model IDs. Set `model = "<your-model-id>"` explicitly (either on `[providers.<name>]` or per role inside `[routing]`) for:
+Starting in `v0.4.0`, generic and local provider kinds do **not** silently inject hardcoded legacy model IDs. Set `model = "<your-model-id>"` explicitly (either on `[providers.<name>]` or per role inside `[routing]`) for:
 
 - `openai`, `openai-compat`, `openai-compatible`, `openai-responses`
 - `anthropic`
@@ -86,17 +86,34 @@ Under `[control]`:
   - `"calm"`: adds a `300 ms` pre-click guard; any user pointer movement past the guard threshold (`3 px` observed on 2x macOS M4) cancels the click cleanly.
 
 Under `[ui]`:
-- `locale`: `"en"`, `"zh-cn"`, `"ja"`, `"ko"`, `"es"`, `"pt-br"`
+- `locale`: `"en"`, `"zh-cn"`, `"ja"`, `"ko"`, `"es"`, `"pt-br"`, `"ru"`
 - `hud_style`: `"pill"`, `"companion"`, `"tray_only"`
 - `hud_anchor`: `"top_left"`, `"top_right"`, `"middle_left"`, `"middle_right"`, `"bottom_left"`, `"bottom_right"`
-- `laser_pointer` (Windows, off by default): hold F8 and move the mouse to point with a red dot while the agent retains the system cursor. Point before speaking and release F8 to resume normal input. A physical click or scroll ends pointing and acts at the system cursor. Double Escape still stops the session. The dot may appear in screen recordings and live model frames. Set `DESKDIVE_LASER=1` or `0` to override this setting for one process.
+- `laser_pointer` (Windows, default `false`) reserves F8 for the native HUD. Hold the physical key and move the mouse to point while the agent controls the system cursor. Release F8 to restore ordinary motion takeover. Clicks and scrolling end pointing and act at the **system cursor**, which can be elsewhere. Other keys, double Escape and Stop retain their usual behavior. Set `DESKDIVE_LASER=1` or `0` to override the setting for one process.
+- The dot is visible to screen recorders. DeskDive hides it during desktop capture and draws it on outgoing realtime conversation images only. A released mark can remain in these images for up to three seconds. A model can misidentify the target. macOS, X11 and Wayland report pointing as unavailable and leave input alone.
 - `hud_scale`: `0.5` to `3.0`
 
 These preferences can be changed persistently in `deskdive ui` (`4 System`) or by editing `deskdive.toml`, and temporarily overridden per command via `--locale`, `--hud-style`, `--hud-anchor`, `--hud-scale`, and `--skin`.
 
+## Optional local recording, watch, EOT, and provider timeouts
+
+- `[recording]` (human-initiated only via CLI/TUI/popover; never exposed to AI models or MCP):
+  - `output_dir`: target directory for finalized MP4 files (defaults to `~/.config/deskdive/recordings`).
+  - `include_hud`: `true` by default; `false` omits DeskDive's HUD when supported by the OS recorder (on Windows without capture exclusion support, returns a clean unsupported error).
+  - `max_disk_mb`: optional positive cap; old recordings are never auto-deleted (stops cleanly when full).
+- `[watch]` (optional passive local-first monitor; holds zero desktop control authority):
+  - `enabled`: `false` by default; `interval_ms` (default `2000`), `allow_remote` (`false`), optional `max_calls`, optional `condition`.
+- `[control.speech_eot]` (optional external HTTP end-of-turn sidecar):
+  - `enabled`: `false` by default; optional `endpoint`, `timeout_ms`, and `threshold` (`0.0` to `1.0`).
+- Per-provider `[providers.<name>]` fields: optional `timeout_secs` (must be `>= 1`) and `vision_max_edge`.
+
+## Network proxies
+
+Model HTTP requests honor `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and lowercase variants) plus `NO_PROXY`, including `http://`, `https://` and `socks5://` / `socks5h://` proxies. WebSocket model connections connect directly without env proxies. Connectivity probes used by `doctor` and `provider test` stay direct.
+
 ## Upgrading from v0.3
 
-Existing `v0.3` configs (`[profiles.*]` + string `[routing]`) continue to load automatically in `v0.4.0`. To convert your file to `version = 1` cleanly:
+Existing `v0.3` configs (`[profiles.*]` + string `[routing]`) continue to load automatically in `v0.4.1`. To convert your file to `version = 1` cleanly:
 
 ```sh
 # Preview the exact unified diff without modifying anything

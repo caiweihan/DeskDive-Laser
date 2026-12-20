@@ -135,6 +135,7 @@ struct Connection {
     wire: Box<dyn InteractiveWire>,
     billing: Billing,
     after_screen: Option<Value>,
+    vision_max_edge: u32,
 }
 
 impl Connection {
@@ -211,6 +212,9 @@ pub(in crate::models) struct Live {
     transport: Transport,
     wire: Arc<dyn Fn() -> Box<dyn InteractiveWire> + Send + Sync>,
     routed: bool,
+    vision_max_edge: Option<u32>,
+    #[cfg(target_os = "windows")]
+    pointer: Option<Arc<crate::laser::Pointer>>,
     blocks: bool,
     prefixes: Prefixes,
     usage: UsageMeter,
@@ -228,12 +232,16 @@ impl Live {
         wire: W,
         motor: MotorMode,
         routed: bool,
+        vision_max_edge: Option<u32>,
     ) -> Self {
         Self {
             transport,
             wire: Arc::new(move || Box::new(wire.clone())),
             motor,
             routed,
+            vision_max_edge,
+            #[cfg(target_os = "windows")]
+            pointer: None,
             blocks: false,
             prefixes: Default::default(),
             usage: Default::default(),
@@ -265,12 +273,25 @@ impl Live {
             .await?;
         let wire = (self.wire)();
         let tools = brain.then(|| declarations(self.motor, prefix.execution_mode, self.blocks));
+        #[cfg(target_os = "windows")]
+        let tools = tools.map(|mut tools| {
+            if self.pointer.is_some() {
+                describe_pointer(&mut tools);
+            }
+            tools
+        });
         wire.setup(&mut socket, prefix, tools).await?;
         Ok(Connection {
             socket,
             wire,
             billing: self.billing.clone(),
             after_screen: None,
+            vision_max_edge: self
+                .billing
+                .route()
+                .and_then(|r| r.vision_max_edge)
+                .or(self.vision_max_edge)
+                .unwrap_or(1024),
         })
     }
 
@@ -328,6 +349,8 @@ impl Live {
             folded: SessionMemory::from_summary(&prefix.summary),
             prefixes: self.prefixes.clone(),
             audio_policy: connection.wire.audio_policy(),
+            #[cfg(target_os = "windows")]
+            pointer: self.pointer.clone(),
             blocks: self.blocks,
             usage: self.usage.clone(),
             motor: self.motor,
@@ -490,6 +513,8 @@ impl Live {
                         folded,
                         prefixes: self.prefixes.clone(),
                         audio_policy: connection.wire.audio_policy(),
+                        #[cfg(target_os = "windows")]
+                        pointer: self.pointer.clone(),
                         blocks: self.blocks,
                         usage: self.usage.clone(),
                         motor: self.motor,
@@ -615,6 +640,21 @@ fn next_connection() -> crate::models::ConnectionId {
     crate::models::ConnectionId(NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+#[cfg(target_os = "windows")]
+fn describe_pointer(tools: &mut [Value]) {
+    for decl in tools {
+        if matches!(
+            decl["name"].as_str(),
+            Some("move" | "click" | "drag" | "scroll" | "inspect" | "observe")
+        ) && let Value::String(description) = &mut decl["description"]
+        {
+            description.push_str(
+                " For spatial references like 'this' or 'here' in any language, prefer the target under the user's red laser dot with a white rim, if visible, over the system cursor. Pointing alone requests no action.",
+            );
+        }
+    }
+}
+
 fn declarations(motor: MotorMode, mode: ExecutionMode, blocks: bool) -> Vec<Value> {
     let mut list = history::declarations_for_mode(motor, mode, blocks);
     if mode == ExecutionMode::Guide {
@@ -638,6 +678,12 @@ impl Brain for Live {
     }
 
     fn open(&self, ctx: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
+        #[cfg(target_os = "windows")]
+        let client = Self {
+            pointer: crate::laser::OPENING.try_with(Arc::clone).ok(),
+            ..self.clone()
+        };
+        #[cfg(not(target_os = "windows"))]
         let client = self.clone();
         output(ctx.clone(), move |events| async move {
             client.run(ctx, input, Destination::Brain(events)).await
@@ -647,15 +693,17 @@ impl Brain for Live {
 
 impl Speech for Live {
     fn open(&self, ctx: Ctx, input: Input<Pcm>) -> Output<SpeechEvent> {
-        let client = self.clone();
-        output(ctx.clone(), move |events| async move {
-            client
-                .run(
-                    ctx,
-                    input.map(BrainInput::Audio).boxed(),
-                    Destination::Speech(events),
-                )
-                .await
+        crate::models::speech::capture(ctx, input, false, |ctx, input, _| {
+            let client = self.clone();
+            output(ctx.clone(), move |events| async move {
+                client
+                    .run(
+                        ctx,
+                        input.map(BrainInput::Audio).boxed(),
+                        Destination::Speech(events),
+                    )
+                    .await
+            })
         })
     }
 }
@@ -671,6 +719,10 @@ struct Session {
     offer: Option<Instant>,
     granted: bool,
     gate: FrameGate,
+    #[cfg(target_os = "windows")]
+    pointer: Option<Arc<crate::laser::Pointer>>,
+    #[cfg(target_os = "windows")]
+    last_mark: Option<u64>,
     images: u64,
     usage: UsageMeter,
     audio: bool,
@@ -770,22 +822,29 @@ impl Session {
         self.granted = false;
     }
 
-    fn admit_latest(&mut self) {
+    fn admit_latest(&mut self, edge: u32) {
         if let Some((observation, revision)) = self.latest.take() {
-            const VIDEO_LIMIT: u32 = 1024;
-            #[cfg(target_os = "windows")]
-            let observation = if let Some(mark) = crate::laser::snapshot(true) {
-                let mut marked = observation;
-                mark.composite(&mut marked, VIDEO_LIMIT);
-                marked
-            } else {
-                observation
-            };
             let decision = self.gate.observe(&observation);
             let skip = !decision.send_frame
                 && decision.reason == FrameReason::Unchanged
                 && self.gate.last_sent_observation_id().is_some()
                 && self.scene.revision == revision;
+            // FrameGate and the action history only see the unannotated desktop.
+            // Changes to the mark use the same admission timer as other images.
+            #[cfg(target_os = "windows")]
+            let (skip, observation) = {
+                let mark = self.pointer.as_ref().and_then(|p| p.video());
+                let revision = mark.as_ref().map(|(revision, _)| *revision);
+                let skip = skip && self.last_mark == revision;
+                let mut outgoing = observation;
+                if !skip {
+                    self.last_mark = revision;
+                    if let Some((_, snapshot)) = mark {
+                        snapshot.composite(&mut outgoing, edge);
+                    }
+                }
+                (skip, outgoing)
+            };
             self.encoding.push(
                 async move {
                     (
@@ -794,7 +853,7 @@ impl Session {
                         if skip {
                             Ok(None)
                         } else {
-                            media::realtime_jpeg(observation.frame, VIDEO_LIMIT)
+                            media::realtime_jpeg(observation.frame, edge)
                                 .await
                                 .map(Some)
                         },
@@ -848,7 +907,7 @@ impl Session {
                 }
             }
             if drained {
-                self.admit_latest();
+                self.admit_latest(connection.vision_max_edge);
                 return Ok(());
             }
             tokio::task::consume_budget().await;
@@ -895,7 +954,7 @@ impl Session {
                         )
                         .await?;
                     } else {
-                        self.admit_latest();
+                        self.admit_latest(connection.vision_max_edge);
                     }
                 }
             }
@@ -1460,5 +1519,85 @@ impl Session {
             events.emit(SpeechEvent::SpeechEnded).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod pointer_tests {
+    use super::*;
+    use crate::desktop::{Observation, Rect};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    async fn upload(session: &mut Session, original: &Observation) -> Option<image::RgbImage> {
+        session.latest = Some((original.clone(), 0));
+        session.admit_latest(320);
+        let (id, _, data) = session.encoding.next().await.unwrap();
+        let jpeg = data.unwrap()?;
+        session.gate.mark_sent(id);
+        let bytes = STANDARD.decode(jpeg).unwrap();
+        Some(image::load_from_memory(&bytes).unwrap().into_rgb8())
+    }
+
+    #[tokio::test]
+    async fn static_desktop_sends_motion_and_clear_without_changing_the_gate() {
+        let pointer = crate::desktop::LaserPointer::default().bind();
+        pointer.set_wake(Some(Arc::new(|| {})));
+        let mut session = Session {
+            pointer: Some(pointer.clone()),
+            ..Default::default()
+        };
+        let original = Observation {
+            observation_id: 1,
+            captured_at: Instant::now(),
+            bounds: Rect {
+                x: -320,
+                y: 0,
+                width: 640,
+                height: 360,
+            },
+            frame: Arc::new(image::RgbaImage::from_pixel(
+                640,
+                360,
+                image::Rgba([32, 32, 32, 255]),
+            )),
+            monitors: vec![],
+            active_window: None,
+            pointer: None,
+        };
+        let clean = upload(&mut session, &original).await.unwrap();
+        assert_eq!(clean.dimensions(), (320, 180));
+        assert!(upload(&mut session, &original).await.is_none());
+        assert!(pointer.begin(-160, 180, original.bounds));
+        for x in [80, 160] {
+            let frame = upload(&mut session, &original).await.unwrap();
+            let [r, g, _] = frame.get_pixel(x + 4, 90).0;
+            assert!(r > 150 && g < 120);
+            assert_eq!(original.frame.get_pixel(x * 2, 180).0, [32, 32, 32, 255]);
+            assert!(!session.gate.observe(&original).send_frame);
+            assert!(upload(&mut session, &original).await.is_none());
+            assert!(pointer.motion(160, 0));
+        }
+        pointer.cancel();
+        assert_eq!(upload(&mut session, &original).await.unwrap(), clean);
+        assert!(upload(&mut session, &original).await.is_none());
+    }
+
+    #[test]
+    fn guidance_is_limited_to_spatial_tools_in_the_shared_live_path() {
+        let mut tools = [
+            json!({"name":"click","description":"Click."}),
+            json!({"name":"observe","description":"Inspect."}),
+            json!({"name":"key","description":"Key."}),
+        ];
+        describe_pointer(&mut tools);
+        for tool in &tools[..2] {
+            assert!(
+                tool["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("red laser dot")
+            );
+        }
+        assert_eq!(tools[2]["description"], "Key.");
     }
 }

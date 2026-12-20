@@ -75,25 +75,19 @@ impl Live {
                 .as_ref()
                 .is_some_and(|c| c.gemini_prefix == Some(true)),
         };
-        Ok(Self::with_wire(transport, wire, motor, false))
+        Ok(Self::with_wire(
+            transport,
+            wire,
+            motor,
+            false,
+            profile.vision_max_edge,
+        ))
     }
 }
 
 fn gemini_declarations(mut tools: Vec<Value>) -> Vec<Value> {
     for decl in &mut tools {
         tools::strip_additional_properties(decl);
-        #[cfg(target_os = "windows")]
-        if crate::laser::enabled()
-            && matches!(
-                decl["name"].as_str(),
-                Some("move" | "click" | "drag" | "scroll" | "inspect")
-            )
-            && let Value::String(description) = &mut decl["description"]
-        {
-            description.push_str(
-                " For spatial references like 'this' or 'here' in any language, prefer the target under the user's red laser dot with a white rim, if visible, over the system cursor. Pointing alone requests no action.",
-            );
-        }
     }
     tools
 }
@@ -187,7 +181,11 @@ impl InteractiveWire for GeminiLive {
                     .map(|call| ToolCall {
                         id: call["id"].as_str().unwrap_or_default().into(),
                         name: call["name"].as_str().unwrap_or_default().into(),
-                        args: Ok(call.get("args").cloned().unwrap_or_else(|| json!({}))),
+                        args: Ok(call
+                            .get("args")
+                            .filter(|v| !v.is_null())
+                            .cloned()
+                            .unwrap_or_else(|| json!({}))),
                     })
                     .collect(),
             ));
@@ -234,9 +232,32 @@ impl InteractiveWire for GeminiLive {
     }
 }
 
+fn is_pcm_24k(mime: &str) -> bool {
+    let mut parts = mime.split(';');
+    let Some(kind) = parts.next() else {
+        return false;
+    };
+    if !kind.trim().eq_ignore_ascii_case("audio/pcm") {
+        return false;
+    }
+    for param in parts {
+        let param = param.trim();
+        if param.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = param.split_once('=') else {
+            return false;
+        };
+        if !key.trim().eq_ignore_ascii_case("rate") || value.trim() != "24000" {
+            return false;
+        }
+    }
+    true
+}
+
 fn decode_audio(data: &Value) -> Result<Pcm, ModelError> {
     let mime = data["mimeType"].as_str().ok_or_else(invalid_response)?;
-    if !matches!(mime, "audio/pcm;rate=24000" | "audio/pcm") {
+    if !is_pcm_24k(mime) {
         return Err(ModelError::Protocol("Expected 24 kHz PCM audio".into()));
     }
     media::pcm(data["data"].as_str().ok_or_else(invalid_response)?)
@@ -320,6 +341,62 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn decode_audio_accepts_spaced_and_case_insensitive_24k_pcm_mime() {
+        let bytes = [0x01, 0x00, 0xff, 0xff];
+        for mime in [
+            "audio/pcm; rate=24000",
+            "Audio/PCM; RATE=24000",
+            "audio/pcm; rate = 24000",
+        ] {
+            let samples = decode_audio(&pcm(mime, &bytes)).unwrap();
+            assert_eq!(samples, [1, -1], "{mime}");
+        }
+        for bad in [
+            "audio/pcm; rate=16000",
+            "audio/pcm; rate=24000; channels=2",
+            "audio/wav; rate=24000",
+        ] {
+            assert!(
+                matches!(
+                    decode_audio(&pcm(bad, &bytes)),
+                    Err(ModelError::Protocol(_))
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_treats_null_tool_call_args_as_empty_object() {
+        let mut wire = GeminiLive {
+            model: "models/gemini-4-live".into(),
+            stable_prefix: false,
+        };
+        let events = wire
+            .decode(
+                json!({
+                    "toolCall": {
+                        "functionCalls": [
+                            {"id": "c1", "name": "clear", "args": null}
+                        ]
+                    }
+                }),
+                &|_| false,
+            )
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            Event::Calls(calls) => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].id, "c1");
+                assert_eq!(calls[0].name, "clear");
+                assert_eq!(calls[0].args.as_ref().unwrap(), &json!({}));
+            }
+            _ => panic!("expected tool call event"),
         }
     }
 }

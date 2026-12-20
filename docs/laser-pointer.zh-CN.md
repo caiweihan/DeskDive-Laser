@@ -14,11 +14,11 @@ DeskDive 已经允许我在它说话时随时插话。如果双方还能同时�
 |:---:|:---:|
 | [![红色激光笔圈出公式（4）](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/laser-paper.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-195910.mp4) | [![红色激光笔圈出目标 C](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/laser-target.gif)](https://raw.githubusercontent.com/caiweihan/DeskDive-Laser/laser/assets/demo-182321.mp4) |
 
-**两段演示均在 Windows 上使用 Gemini Live 录制并验证。Linux 和 macOS 尚未验证。** 当前原型仅在 Windows 上实现了激光笔输入与显示。点击动图可下载带声音的完整 4K MP4。
+**两段演示均使用 v0.4.0 原型在 Windows 上录制和验证。** 当前代码已合入 v0.4.1。激光笔仅支持 Windows，Linux 和 macOS 尚未验证。点击动图可下载带声音的 4K MP4。
 
 ## 建议的交互与架构设计
 
-我在 [Fork 中做了一个原型](https://github.com/caiweihan/DeskDive-Laser/tree/laser)，希望将它作为一项**重大功能**，在提交 PR 前与维护者讨论。
+根据 [#160 中维护者的反馈](https://github.com/lymvista/DeskDive/issues/160#issuecomment-7868988190)，这一版把指示状态限定在当前桌面会话。只有指示和拖尾淡出时才需要定时刷新。
 
 **为什么要按住 F8？** 用户用一个明确的手势表达「看这里」，松手即结束。功能默认关闭。启用后会占用 F8，只有**持续按住实体 F8**，鼠标移动才会控制红点。程序注入的 F8 无法启动指示，也不需要用户记得再按一次来关闭。
 
@@ -26,8 +26,8 @@ DeskDive 已经允许我在它说话时随时插话。如果双方还能同时�
 - 点击、滚动或按下其他实体按键都会结束指示。**点击和滚动作用于系统光标所在位置**，它可能离红点很远。
 - 红点只表达位置，不能自行点击，也不能批准本地 `Confirm` 确认。连按两次 Esc 和悬浮栏 Stop 仍可停止任务。
 
-这为[物理输入接管](https://github.com/lymvista/DeskDive/blob/7d1fec8/SECURITY.md#security-model-and-boundaries)增加了一个范围有限的例外。**按照项目的[安全规范](https://github.com/lymvista/DeskDive/blob/7d1fec8/CONTRIBUTING.md#safety-and-protocols)，维护者是否接受这种手势？** 我建议在本地确认和 Calm 模式的点击前保护期间暂停指示，优先保障用户接管。这部分还需要实现和验证。
+本地确认及复查、Calm 点击前检查都会暂停指示。切换前台窗口或检测到 F8 已松开时，鼠标恢复普通操作。前台窗口已提权或权限状态无法判断时，无法启动激光笔。详见[安全说明](../SECURITY.md)。
 
-## 当前替代方案与已有尝试
+## 模型看到了什么？
 
-目前我可以口述位置，或者接管鼠标后再让任务继续。Windows 原型复用 Win32 输入钩子、原生悬浮层渲染和实时画面传输流程，没有增加依赖或模型工具。独立的红点图层可被录屏，原有悬浮栏保持截图排除策略。实时模型画面最多还会保留最后的标记三秒，模型仍有可能认错目标。
+桌面采集期间，DeskDive 会暂时隐藏激光笔，外部录屏仍可在平时看到它。变化检测、验证和本地确认使用原图。实时对话只在发送给模型的图像副本上绘制红点。屏幕内容静止时，单独移动红点也能触发下一次限频更新。松开后最后的标记最多保留三秒，模型仍可能认错目标。

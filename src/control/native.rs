@@ -8,15 +8,51 @@ use url::Url;
 use super::*;
 
 pub(super) fn focused(observation: &Observation, target: &str) -> bool {
+    let target = target.trim();
+    if target.is_empty() {
+        return false;
+    }
+    let needle = target.to_lowercase();
     observation.active_window.as_ref().is_some_and(|window| {
-        !target.is_empty()
-            && (window.id == target
-                || window.title.eq_ignore_ascii_case(target)
-                || window
-                    .app
-                    .as_deref()
-                    .is_some_and(|app| app.eq_ignore_ascii_case(target)))
+        window.id.eq_ignore_ascii_case(target)
+            || window.title.trim().to_lowercase() == needle
+            || window
+                .app
+                .as_deref()
+                .is_some_and(|app| app.trim().to_lowercase() == needle)
     })
+}
+
+/// Validate a direct `focus_window` target (window title, app/class name, or
+/// window ID). Subprocess fallback paths still enforce stricter CLI argument
+/// checks inside [`launcher`].
+pub(super) fn validate_focus_target(target: &str) -> Result<(), ControlError> {
+    if target.trim().is_empty() || target.contains(|c: char| c.is_control() && c != '\t') {
+        return Err(ControlError::InvalidRequest("Invalid native target".into()));
+    }
+    Ok(())
+}
+
+/// Verify that post-activation focus actually landed on the exact resolved
+/// window ID, rejecting wrong windows even when their title matches or
+/// contains the requested name.
+pub(super) fn verify_focused_window_id(observation: &Observation, expected_id: &str) -> Verdict {
+    match &observation.active_window {
+        Some(window) if window.id.eq_ignore_ascii_case(expected_id) => Verdict::Confirmed {
+            reason: "Window focused".into(),
+        },
+        Some(window) => Verdict::Contradicted {
+            reason: format!(
+                "Expected window {expected_id} to be focused, but active window is \"{}\" ({})",
+                window.title, window.id
+            ),
+        },
+        None => Verdict::Uncertain {
+            reason: format!(
+                "Expected window {expected_id} to be focused, but active window was unavailable"
+            ),
+        },
+    }
 }
 
 pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
@@ -109,8 +145,14 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
                 "if (!(New-Object -ComObject WScript.Shell).AppActivate($env:DESKDIVE_FOCUS)) { exit 1 }",
             ]);
         } else {
-            command = Command::new("explorer.exe");
-            command.arg(target);
+            command = Command::new("powershell.exe");
+            command.env_remove("PSModulePath");
+            command.env("DESKDIVE_URL", target).args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "try { Start-Process -FilePath $env:DESKDIVE_URL -ErrorAction Stop; exit 0 } catch { exit 1 }",
+            ]);
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -122,6 +164,26 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::WindowInfo;
+    use image::RgbaImage;
+    use tokio::time::Instant;
+
+    fn observation_with_window(window: Option<WindowInfo>) -> Observation {
+        Observation {
+            observation_id: 1,
+            captured_at: Instant::now(),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 64,
+                height: 48,
+            },
+            frame: Arc::new(RgbaImage::new(64, 48)),
+            monitors: Vec::new(),
+            active_window: window,
+            pointer: None,
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -158,8 +220,105 @@ mod tests {
         let focus = launcher("focus_window", "Notepad").unwrap();
         assert_eq!(focus.as_std().get_program(), "powershell.exe");
         let url = launcher("open_url", "https://example.org").unwrap();
-        assert_eq!(url.as_std().get_program(), "explorer.exe");
+        let url_cmd = url.as_std();
+        assert_eq!(url_cmd.get_program(), "powershell.exe");
+        let url_envs: Vec<_> = url_cmd.get_envs().collect();
+        assert!(url_envs.contains(&(
+            std::ffi::OsStr::new("DESKDIVE_URL"),
+            Some(std::ffi::OsStr::new("https://example.org"))
+        )));
+        assert!(url_envs.contains(&(std::ffi::OsStr::new("PSModulePath"), None)));
         assert!(crate::desktop::win32_plan::app_target(r#""C:\Tools\My App.exe""#).is_ok());
+    }
+
+    #[cfg(target_os = "windows")]
+    fn windows_open_url_invocation(command: &Command) -> (String, std::ffi::OsString) {
+        let std_cmd = command.as_std();
+        assert_eq!(std_cmd.get_program(), "powershell.exe");
+        let args: Vec<_> = std_cmd.get_args().collect();
+        let pos = args
+            .iter()
+            .position(|arg| *arg == "-Command")
+            .expect("missing -Command argument");
+        let script = args[pos + 1]
+            .to_str()
+            .expect("non-UTF-8 PowerShell script")
+            .to_owned();
+        let envs: Vec<_> = std_cmd.get_envs().collect();
+        assert!(envs.contains(&(std::ffi::OsStr::new("PSModulePath"), None)));
+        let url = envs
+            .iter()
+            .find_map(|(k, v)| (*k == std::ffi::OsStr::new("DESKDIVE_URL")).then_some(*v))
+            .flatten()
+            .expect("missing DESKDIVE_URL environment variable")
+            .to_os_string();
+        (script, url)
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_open_url_dispatches_and_preserves_query_separators() {
+        let target = "https://example.org/search?a=1&b=2";
+        let command = launcher("open_url", target).unwrap();
+        let (script, env_url) = windows_open_url_invocation(&command);
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("captured-url.txt");
+        let wrapped = format!(
+            "function Start-Process {{ \
+                [CmdletBinding()] \
+                param([Parameter(Mandatory=$true)][string]$FilePath) \
+                if ($PSBoundParameters['ErrorAction'] -ne 'Stop') {{ throw 'expected -ErrorAction Stop' }} \
+                Set-Content -LiteralPath $env:DESKDIVE_CAPTURE -Value $FilePath -NoNewline \
+            }}; \
+            {script}"
+        );
+        let status = std::process::Command::new(command.as_std().get_program())
+            .env_remove("PSModulePath")
+            .env("DESKDIVE_URL", &env_url)
+            .env("DESKDIVE_CAPTURE", &capture)
+            .args(["-NoProfile", "-NonInteractive", "-Command", &wrapped])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "expected zero exit code, got {status}");
+        assert_eq!(std::fs::read_to_string(&capture).unwrap(), target);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_open_url_propagates_nonzero_exit_on_failure() {
+        let target = "https://example.org/fail?a=1&b=2";
+        let command = launcher("open_url", target).unwrap();
+        let (script, env_url) = windows_open_url_invocation(&command);
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("invoked.txt");
+        let wrapped = format!(
+            "function Start-Process {{ \
+                [CmdletBinding()] \
+                param([Parameter(Mandatory=$true)][string]$FilePath) \
+                if ($PSBoundParameters['ErrorAction'] -ne 'Stop') {{ throw 'expected -ErrorAction Stop' }} \
+                Set-Content -LiteralPath $env:DESKDIVE_CAPTURE -Value $FilePath -NoNewline; \
+                throw 'simulated Start-Process failure' \
+            }}; \
+            {script}"
+        );
+        let status = std::process::Command::new(command.as_std().get_program())
+            .env_remove("PSModulePath")
+            .env("DESKDIVE_URL", &env_url)
+            .env("DESKDIVE_CAPTURE", &marker)
+            .args(["-NoProfile", "-NonInteractive", "-Command", &wrapped])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(
+            !status.success(),
+            "expected nonzero exit code when Start-Process fails, got {status}"
+        );
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), target);
     }
 
     #[test]
@@ -178,5 +337,66 @@ mod tests {
                 Err(ControlError::InvalidRequest(_))
             ));
         }
+    }
+
+    #[test]
+    fn verify_focused_window_id_rejects_wrong_instance_even_with_matching_title() {
+        let exact = observation_with_window(Some(WindowInfo {
+            id: "0x200".into(),
+            title: "Editor".into(),
+            app: Some("editor.exe".into()),
+            editable: None,
+            bounds: None,
+        }));
+        assert!(matches!(
+            verify_focused_window_id(&exact, "0x200"),
+            Verdict::Confirmed { .. }
+        ));
+
+        let same_title_other_id = observation_with_window(Some(WindowInfo {
+            id: "0x100".into(),
+            title: "Editor".into(),
+            app: Some("editor.exe".into()),
+            editable: None,
+            bounds: None,
+        }));
+        assert!(matches!(
+            verify_focused_window_id(&same_title_other_id, "0x200"),
+            Verdict::Contradicted { .. }
+        ));
+
+        let substring_title_other_id = observation_with_window(Some(WindowInfo {
+            id: "0x101".into(),
+            title: "Editor tips".into(),
+            app: Some("chrome.exe".into()),
+            editable: None,
+            bounds: None,
+        }));
+        assert!(matches!(
+            verify_focused_window_id(&substring_title_other_id, "0x200"),
+            Verdict::Contradicted { .. }
+        ));
+
+        let missing = observation_with_window(None);
+        assert!(matches!(
+            verify_focused_window_id(&missing, "0x200"),
+            Verdict::Uncertain { .. }
+        ));
+    }
+
+    #[test]
+    fn validate_focus_target_allows_tabbed_titles_while_launcher_stays_strict() {
+        assert!(validate_focus_target("Ubuntu   24.04\t[Running]").is_ok());
+        assert!(validate_focus_target("- Notes").is_ok());
+        for bad in ["  ", "foo\nbar", "foo\rbar", "foo\0bar"] {
+            assert!(matches!(
+                validate_focus_target(bad),
+                Err(ControlError::InvalidRequest(_))
+            ));
+        }
+        assert!(matches!(
+            launcher("focus_window", "Ubuntu   24.04\t[Running]"),
+            Err(ControlError::InvalidRequest(_))
+        ));
     }
 }

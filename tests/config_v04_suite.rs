@@ -4,7 +4,7 @@ use deskdive::{
         legacy::to_routing_config,
         migrate::{apply_migration, preview_legacy_toml},
     },
-    models::{ProfileConfig, RoutingConfig},
+    models::{ModelError, ProfileConfig, RoutingConfig},
 };
 use std::{fs, process::Command, time::Duration};
 use tokio::{
@@ -243,6 +243,19 @@ monitor_id = "secondary"
             .unwrap();
         assert_eq!(resolved.model.as_deref(), Some(model));
     }
+}
+
+#[test]
+fn malformed_toml_returns_config_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("deskdive.toml");
+    let keys = ["a"; 81].join(".");
+    fs::write(&file, format!("x = {{ {keys}, b }}\n[c]\n")).unwrap();
+
+    assert!(matches!(
+        AppConfig::from_file(&file),
+        Err(ModelError::Config(message)) if message == "Invalid configuration TOML"
+    ));
 }
 
 #[test]
@@ -546,6 +559,8 @@ fn env_lookup_permissions_is_v1_decide_and_gemini_probe_url() {
         thinking: None,
         reasoning_effort: None,
         cache: None,
+        timeout_secs: None,
+        vision_max_edge: None,
     };
     assert!(gemini.probe_url().unwrap().path().ends_with(
         "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -569,7 +584,7 @@ async fn public_probes_recognize_post_only_routes_and_healthz_without_inference(
         let serve = async {
             let mut paths = vec!["/v1/decider"];
             if health {
-                paths.push("/healthz");
+                paths.extend(["/v1/models", "/healthz"]);
             }
             for path in paths {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -601,6 +616,42 @@ async fn public_probes_recognize_post_only_routes_and_healthz_without_inference(
         .unwrap();
         result.unwrap();
     }
+}
+
+#[tokio::test]
+async fn public_probes_fall_back_to_sibling_models_without_inference() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!(
+        "http://{}/inference/go/openai/v1/chat/completions",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let serve = async {
+        for (path, status) in [
+            ("/inference/go/openai/v1/chat/completions", "404 Not Found"),
+            ("/inference/go/openai/v1/models", "200 OK"),
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]);
+            assert!(request.starts_with(&format!("GET {path} ")), "{request}");
+            assert!(!request.to_ascii_lowercase().contains("authorization:"));
+            socket
+                .write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(doctor::probe(&url), serve)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
 }
 
 #[test]

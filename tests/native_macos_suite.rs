@@ -95,17 +95,18 @@ fn filters_survive_only_unchanged_or_shrinking_visibility() {
         ids,
     };
     let all = key(1, 1, [9, 2, 4]);
-    let pair = key(1, 2, [2, 9, 0]);
-    let hidden = key(1, 3, [0; 3]);
+    let pair = key(1, 1, [2, 9, 0]);
+    let hidden = key(1, 1, [0; 3]);
     assert!(all.covers(key(1, 1, [4, 9, 2])));
     assert!(all.covers(pair));
     assert!(pair.covers(hidden));
-    assert!(!hidden.covers(key(1, 4, [9, 2, 0])));
-    assert!(!pair.covers(key(1, 3, [9, 2, 4])));
-    assert!(!pair.covers(key(1, 3, [9, 7, 0])));
-    assert!(!pair.covers(key(2, 3, [9, 0, 0])));
-    assert!(!pair.covers(key(1, 3, [9, 2, 0])));
-    assert!(!pair.covers(key(1, 1, [9, 0, 0])));
+    assert!(!hidden.covers(pair));
+    assert!(!pair.covers(all));
+    assert!(!pair.covers(key(1, 1, [9, 7, 0])));
+    assert!(!pair.covers(key(2, 1, [9, 0, 0])));
+    assert!(!pair.covers(key(1, 2, [9, 2, 0])));
+    assert!(!pair.covers(key(1, 2, [9, 0, 0])));
+    assert!(!pair.covers(key(1, 0, [9, 0, 0])));
 }
 #[path = "../src/overlay/macos/wake.rs"]
 mod wake;
@@ -176,6 +177,30 @@ fn damage_across_displays_maps_both_source_and_destination() {
 #[cfg(not(target_os = "macos"))]
 #[path = "../src/tray/macos.rs"]
 mod tray_macos;
+
+#[cfg(not(target_os = "macos"))]
+use deskdive::overlay;
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn status_item_keeps_distinct_recording_tags_when_the_menu_refreshes() {
+    use deskdive::{
+        i18n::{I18nCatalog, Locale, MsgKey},
+        recording::RecordingState,
+    };
+    let mut panel = overlay::panel::QuickPanel::default();
+    panel.settings.locale = Locale::Ru;
+    let ru = I18nCatalog::new(Locale::Ru);
+    let (start, label) = tray_macos::recording_entry(&panel).unwrap();
+    assert_eq!(label, ru.text(MsgKey::RecStart));
+    panel.recording.state = RecordingState::ProtectedPaused;
+    let (stop, label) = tray_macos::recording_entry(&panel).unwrap();
+    assert_eq!(label, ru.text(MsgKey::RecStop));
+    assert_ne!(start, stop);
+    assert!(panel.tray_tooltip().contains("REC 00:00"));
+    panel.recording.state = RecordingState::Unavailable;
+    assert!(tray_macos::recording_entry(&panel).is_none());
+}
 
 #[test]
 fn ordered_out_ids_are_omitted_but_missing_live_ids_fail_closed() {

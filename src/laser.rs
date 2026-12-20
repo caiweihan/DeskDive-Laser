@@ -27,6 +27,7 @@ struct Sample {
 
 #[derive(Default)]
 struct Trail {
+    pending: Option<(i32, i32, Rect)>,
     bounds: Option<Rect>,
     points: VecDeque<Sample>,
     released: Option<Instant>,
@@ -65,6 +66,7 @@ impl Trail {
         true
     }
     fn release(&mut self, now: Instant) {
+        self.pending = None;
         if self.bounds.take().is_some() {
             self.released = Some(now);
         }
@@ -147,11 +149,34 @@ impl Pointer {
         state.trail = Trail::default();
     }
 
-    pub(crate) fn begin(&self, x: i32, y: i32, bounds: Rect) -> bool {
+    // A physical press can precede the platform's held-key snapshot. Until
+    // confirmed, neither draw a mark nor intercept motion. Backends with
+    // authoritative press events can confirm immediately.
+    pub(crate) fn arm(&self, x: i32, y: i32, bounds: Rect) -> bool {
         let mut state = self.state();
         if state.suspended != 0 || state.wake.is_none() || bounds.width == 0 || bounds.height == 0 {
             return false;
         }
+        state.trail.pending = Some((x, y, bounds));
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin(&self, x: i32, y: i32, bounds: Rect) -> bool {
+        self.arm(x, y, bounds) && self.confirm_hold(true)
+    }
+
+    pub(crate) fn confirm_hold(&self, held: bool) -> bool {
+        let mut state = self.state();
+        if !held {
+            if state.trail.bounds.is_some() {
+                state.trail = Trail::default();
+            }
+            return false;
+        }
+        let Some((x, y, bounds)) = state.trail.pending.take() else {
+            return state.trail.bounds.is_some();
+        };
         state.trail.begin(x, y, bounds, Instant::now());
         state.revision = state.revision.wrapping_add(1);
         let wake = state.wake.clone();
@@ -308,6 +333,31 @@ mod tests {
         width: 1600,
         height: 900,
     };
+
+    #[test]
+    fn only_a_confirmed_physical_hold_can_redirect_motion() {
+        let p = LaserPointer::default().bind();
+        p.set_wake(Some(Arc::new(|| {})));
+        assert!(!p.confirm_hold(true));
+        assert!(p.arm(0, 10, SCREEN));
+        assert!(!p.confirm_hold(false));
+        assert!(!p.motion(10, 0));
+        assert!(p.local().is_none() && p.video().is_none());
+        assert!(p.confirm_hold(true));
+        assert!(p.motion(10, 0));
+        assert!(p.confirm_hold(true));
+        assert!(!p.confirm_hold(false));
+        assert!(!p.confirm_hold(true));
+        assert!(p.arm(0, 10, SCREEN));
+        p.release();
+        assert!(!p.confirm_hold(true));
+        assert!(p.arm(0, 10, SCREEN));
+        p.cancel();
+        assert!(!p.confirm_hold(true));
+        assert!(p.arm(0, 10, SCREEN));
+        drop(p.suspend());
+        assert!(!p.confirm_hold(true));
+    }
 
     #[test]
     fn one_to_one_motion_does_not_accumulate_distance_from_origin() {

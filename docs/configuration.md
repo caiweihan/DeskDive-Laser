@@ -42,6 +42,7 @@ action_block_enabled = false
 [ui]
 locale = "en"
 hud_scale = 1.0
+laser_pointer = false
 ```
 
 ## Explicit model IDs (no hidden stale defaults)
@@ -88,6 +89,8 @@ Under `[ui]`:
 - `locale`: `"en"`, `"zh-cn"`, `"ja"`, `"ko"`, `"es"`, `"pt-br"`, `"ru"`
 - `hud_style`: `"pill"`, `"companion"`, `"tray_only"`
 - `hud_anchor`: `"top_left"`, `"top_right"`, `"middle_left"`, `"middle_right"`, `"bottom_left"`, `"bottom_right"`
+- `laser_pointer` (Windows, default `false`) reserves F8 for the native HUD. Hold the physical key and move the mouse to point while the agent controls the system cursor. Release F8 to restore ordinary motion takeover. Clicks and scrolling end pointing and act at the **system cursor**, which can be elsewhere. Other keys, double Escape and Stop retain their usual behavior. Set `DESKDIVE_LASER=1` or `0` to override the setting for one process.
+- The dot is visible to screen recorders. DeskDive hides it during desktop capture and draws it on outgoing realtime conversation images only. A released mark can remain in these images for up to three seconds. A model can misidentify the target. macOS, X11 and Wayland report pointing as unavailable and leave input alone.
 - `hud_scale`: `0.5` to `3.0`
 
 These preferences can be changed persistently in `deskdive ui` (`4 System`) or by editing `deskdive.toml`, and temporarily overridden per command via `--locale`, `--hud-style`, `--hud-anchor`, `--hud-scale`, and `--skin`.

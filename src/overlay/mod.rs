@@ -50,6 +50,34 @@ pub fn platform_overlay_with_top_offset(
     })
 }
 
+/// Attach the gesture only to the input backend for this local session.
+pub fn platform_overlay_for_desktop(
+    mut options: HudOptions,
+    _desktop: &dyn crate::desktop::DesktopBackend,
+) -> Result<std::sync::Arc<dyn Overlay>, OverlayError> {
+    if options.laser_pointer {
+        #[cfg(target_os = "windows")]
+        if let Some(cap) = _desktop.laser_pointer() {
+            return Ok(std::sync::Arc::new(NativeOverlay::with_pointer(
+                options, cap,
+            )?));
+        }
+        #[cfg(target_os = "linux")]
+        let backend = if uses_native_wayland(&crate::session::resolve()) {
+            "Wayland"
+        } else {
+            "X11"
+        };
+        #[cfg(not(target_os = "linux"))]
+        let backend = std::env::consts::OS;
+        eprintln!(
+            "Laser pointer unavailable on {backend}. Safe global interception requires Windows low-level hooks. No pointer input will be redirected."
+        );
+        options.laser_pointer = false;
+    }
+    platform_overlay_with_options(options)
+}
+
 pub fn platform_overlay_with_options(
     options: HudOptions,
 ) -> Result<std::sync::Arc<dyn Overlay>, OverlayError> {
@@ -129,6 +157,7 @@ pub struct HudOptions {
     pub skin: crate::config::SkinId,
     pub locale: crate::i18n::Locale,
     pub monitor_id: Option<String>,
+    pub laser_pointer: bool,
 }
 
 impl Default for HudOptions {
@@ -141,6 +170,7 @@ impl Default for HudOptions {
             skin: crate::config::SkinId::default(),
             locale: crate::i18n::Locale::default(),
             monitor_id: None,
+            laser_pointer: false,
         }
     }
 }
@@ -315,6 +345,11 @@ trait Surfaces {
     /// Server-clock barrier for input generated before a changed layout.
     fn presentation_time(&mut self) -> ResultOf<Option<u32>> {
         Ok(None)
+    }
+    /// A recordable pointer must be hidden even when the HUD is excluded natively.
+    #[cfg(target_os = "windows")]
+    fn capture_pointer(&mut self, _capturing: bool) -> ResultOf<()> {
+        Ok(())
     }
     fn capture_strategy(&self) -> ResultOf<CaptureStrategy> {
         Ok(if self.capture_excluded()? {

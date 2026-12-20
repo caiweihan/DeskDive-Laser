@@ -1,4 +1,4 @@
-//! All three layered windows and the message pump live on the HUD thread.
+//! Layered windows and the message pump live on the HUD thread.
 
 use std::{
     cell::RefCell,
@@ -382,6 +382,10 @@ impl Drop for Layer {
 }
 
 pub(super) struct Windows {
+    laser: Option<(Layer, Arc<crate::laser::Pointer>)>,
+    capturing: bool,
+    laser_visible: bool,
+    laser_tick: std::time::Instant,
     canvas: Layer,
     pill: Layer,
     panel: Layer,
@@ -394,7 +398,7 @@ pub(super) struct Windows {
 }
 
 impl Windows {
-    pub(super) fn new() -> Result<Self, OverlayError> {
+    pub(super) fn new(pointer: Option<Arc<crate::laser::Pointer>>) -> Result<Self, OverlayError> {
         let pixels = PhysicalPixels::enter().map_err(backend)?;
         unsafe {
             let class = WNDCLASSW {
@@ -426,8 +430,15 @@ impl Windows {
             s.pill = pill.hwnd;
             s.panel = panel.hwnd;
         });
+        let laser = pointer
+            .map(|p| Layer::new(WS_EX_TRANSPARENT).map(|layer| (layer, p)))
+            .transpose()?;
         Ok(Self {
             wake: Arc::new(Mutex::new(canvas.hwnd as isize)),
+            laser,
+            capturing: false,
+            laser_visible: false,
+            laser_tick: std::time::Instant::now(),
             canvas,
             pill,
             panel,
@@ -437,6 +448,27 @@ impl Windows {
             target: None,
             pixels,
         })
+    }
+
+    fn draw_pointer(&mut self) -> ResultOf<()> {
+        if let Some((layer, pointer)) = &mut self.laser {
+            self.laser_tick = std::time::Instant::now();
+            let image = pointer.local().and_then(|s| s.layer());
+            let visible = image.is_some();
+            if let Some((pixmap, bounds)) = image {
+                layer.draw(&pixmap, bounds, None)?;
+            }
+            if visible != self.laser_visible || self.capturing {
+                unsafe {
+                    ShowWindow(
+                        layer.hwnd,
+                        if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
+                    );
+                }
+                self.laser_visible = visible;
+            }
+        }
+        Ok(())
     }
 
     fn focus_editor(&self) -> Result<(), OverlayError> {
@@ -458,7 +490,34 @@ impl Surfaces for Windows {
         true
     }
     fn poll_interval(&self) -> Option<Duration> {
-        None
+        self.laser
+            .as_ref()
+            .filter(|(_, p)| !self.capturing && (self.laser_visible || p.active()))
+            .map(|_| Duration::from_millis(16))
+    }
+    fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        if let Some((_, pointer)) = &self.laser {
+            pointer.set_wake(Some(wake));
+        }
+    }
+    fn capture_pointer(&mut self, capturing: bool) -> ResultOf<()> {
+        let Some((layer, _)) = &self.laser else {
+            return Ok(());
+        };
+        if capturing && self.laser_visible {
+            self.capturing = true;
+            unsafe {
+                ShowWindow(layer.hwnd, SW_HIDE);
+            }
+            let result = unsafe { DwmFlush() };
+            if result < 0 {
+                return Err(OverlayError::Backend(format!("DwmFlush: {result:#x}")));
+            }
+        } else if !capturing && self.capturing {
+            self.draw_pointer()?;
+        }
+        self.capturing = capturing;
+        Ok(())
     }
     fn waker(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         let wake = self.wake.clone();
@@ -648,6 +707,12 @@ impl Surfaces for Windows {
     }
 
     fn poll(&mut self) -> Result<Vec<UiInput>, OverlayError> {
+        if !self.capturing
+            && self.laser.is_some()
+            && self.laser_tick.elapsed() >= Duration::from_millis(15)
+        {
+            self.draw_pointer()?;
+        }
         let mut msg = MSG::default();
         unsafe {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -669,6 +734,9 @@ impl Surfaces for Windows {
 
 impl Drop for Windows {
     fn drop(&mut self) {
+        if let Some((_, pointer)) = &self.laser {
+            pointer.set_wake(None);
+        }
         super::hud_snapshot::clear();
         *self.wake.lock().unwrap() = 0;
         let _ = self.set_editing(false);
@@ -681,8 +749,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn laser_wakes_on_demand_and_stops_polling_when_cleared() {
+        let pointer = crate::desktop::LaserPointer::default().bind();
+        let mut windows = Windows::new(Some(pointer.clone())).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        windows.set_wake(Arc::new(move || tx.send(()).unwrap()));
+        assert!(windows.poll_interval().is_none());
+        assert!(pointer.begin(0, 0, windows.workspace().unwrap()));
+        rx.try_recv().unwrap();
+        assert!(windows.poll_interval().is_some());
+        windows.capture_pointer(true).unwrap();
+        assert!(windows.poll_interval().is_none());
+        pointer.cancel();
+        windows.capture_pointer(false).unwrap();
+        assert!(windows.poll_interval().is_none());
+    }
+
+    #[test]
     fn mouse_up_finishes_drag_before_capture_change() {
-        let windows = Windows::new().unwrap();
+        let windows = Windows::new(None).unwrap();
         let hwnd = windows.pill.hwnd;
         unsafe {
             SetCapture(hwnd);

@@ -98,6 +98,8 @@ pub(super) async fn type_chars(
 
 #[derive(Default)]
 pub(super) struct DesktopCore {
+    #[cfg(target_os = "windows")]
+    pub(super) laser: LaserPointer,
     history: Mutex<VecDeque<Slot>>,
     sequence: AtomicU64,
     actions: tokio::sync::Mutex<()>,
@@ -484,6 +486,14 @@ impl<D: Driver> Action<'_, D> {
                     ActionPacing::Standard => (24, 16),
                     ActionPacing::Fast => (4, 4),
                 };
+                #[cfg(target_os = "windows")]
+                let _guard = self
+                    .driver
+                    .core()
+                    .laser
+                    .session()
+                    .filter(|_| self.pacing == ActionPacing::Calm)
+                    .map(|pointer| pointer.suspend());
                 let mut next_press = Instant::now() + Duration::from_millis(hover);
                 for i in 1..=*count {
                     self.wait_until(next_press).await?;
@@ -634,6 +644,16 @@ impl<D: Driver> DesktopBackend for D {
         })
     }
 
+    #[cfg(target_os = "windows")]
+    fn laser_pointer(&self) -> Option<&LaserPointer> {
+        let caps = self.caps();
+        (caps.physical_input_monitoring
+            && caps
+                .intervention
+                .is_some_and(|i| i.source == InterventionSource::Win32LowLevelHook))
+        .then_some(&self.core().laser)
+    }
+
     fn capabilities(&self) -> Capabilities {
         self.caps()
     }
@@ -719,6 +739,36 @@ mod tests {
         fn caps(&self) -> Capabilities {
             self.desktop.caps()
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_calm_hover_releases_the_pointing_guard() {
+        let driver = FakeDesktop::default();
+        let frame = driver.observe(CaptureRequest::default()).await.unwrap();
+        let pointer = driver.core().laser.bind();
+        pointer.set_wake(Some(Arc::new(|| {})));
+        assert!(pointer.begin(0, 0, frame.bounds));
+        let click = Primitive::Click {
+            point: NormPoint { x: 0., y: 0. },
+            button: MouseButton::Left,
+            count: 1,
+        };
+        let token = CancellationToken::new();
+        let mut action = driver.apply_paced(
+            frame.observation_id,
+            click,
+            ActionPacing::Calm,
+            token.clone(),
+        );
+        assert!(futures::poll!(&mut action).is_pending());
+        assert!(futures::poll!(&mut action).is_pending());
+        assert!(!pointer.active());
+        assert!(!pointer.begin(0, 0, frame.bounds));
+        token.cancel();
+        assert!(action.await.is_err());
+        assert!(pointer.begin(0, 0, frame.bounds));
+        assert!(driver.held_buttons().is_empty());
     }
 
     #[tokio::test]

@@ -47,6 +47,8 @@ pub(super) struct Pending {
     origin: ProposalOrigin,
     tool: Option<String>,
     pub(super) grant: Option<GrantLease>,
+    #[cfg(target_os = "windows")]
+    _pointing: Option<crate::laser::Suspension>,
     withdrawn: bool,
 }
 
@@ -118,6 +120,12 @@ impl Owner {
             origin: reply.origin.clone(),
             tool: reply.tool.take(),
             grant: reply.grant.take(),
+            #[cfg(target_os = "windows")]
+            _pointing: self
+                .desktop
+                .laser_pointer()
+                .and_then(|cap| cap.session())
+                .map(|p| p.suspend()),
             withdrawn: false,
         });
         let mut scene = self.scene();

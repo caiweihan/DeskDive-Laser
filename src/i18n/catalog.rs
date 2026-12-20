@@ -16,6 +16,24 @@ pub fn lookup(locale: Locale, key: MsgKey) -> &'static str {
     use MsgKey::*;
     let rows: [&'static str; 7] = match key {
         // 44 preserved keys
+        LaserReady => [
+            "Ready · Hold F8 to point",
+            "就绪 · 按住 F8 使用激光笔",
+            "待機中 · F8 長押しで指す",
+            "준비됨 · F8을 길게 눌러 가리키기",
+            "Listo · Mantén F8 para señalar",
+            "Pronto · Segure F8 para apontar",
+            "Готово · Удерживайте F8 для указания",
+        ],
+        LaserListening => [
+            "Listening · Hold F8 to point",
+            "聆听中 · 按住 F8 使用激光笔",
+            "聴取中 · F8 長押しで指す",
+            "듣는 중 · F8을 길게 눌러 가리키기",
+            "Escuchando · Mantén F8 para señalar",
+            "Ouvindo · Segure F8 para apontar",
+            "Слушаю · Удерживайте F8 для указания",
+        ],
         Ready | StatusReady => [
             "Ready",
             "就绪",
@@ -3407,6 +3425,24 @@ pub fn lookup(locale: Locale, key: MsgKey) -> &'static str {
 pub fn lookup_ascii(locale: Locale, key: MsgKey) -> &'static str {
     use MsgKey::*;
     let rows: [&'static str; 7] = match key {
+        LaserReady => [
+            "Ready - Hold F8 to point",
+            "Jiuxu - Anzhu F8 zhishi",
+            "Taiki - F8 nagaoshi",
+            "Junbi - F8 gilge",
+            "Listo - Manten F8 para senalar",
+            "Pronto - Segure F8 para apontar",
+            "Gotovo - Uderzhivaite F8",
+        ],
+        LaserListening => [
+            "Listening - Hold F8 to point",
+            "Lingting - Anzhu F8 zhishi",
+            "Choushu - F8 nagaoshi",
+            "Deutgi - F8 gilge",
+            "Escuchando - Manten F8 para senalar",
+            "Ouvindo - Segure F8 para apontar",
+            "Slushayu - Uderzhivaite F8",
+        ],
         Ready | StatusReady => [
             "Ready", "Jiuxu", "Taiki", "Junbi", "Listo", "Pronto", "Gotovo",
         ],

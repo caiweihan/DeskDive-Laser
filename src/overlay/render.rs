@@ -1062,6 +1062,12 @@ impl Renderer {
                     true,
                 );
             } else if *state != PillState::Editing {
+                #[cfg(target_os = "windows")]
+                let key = match key {
+                    StatusReady if layout.laser_pointer => LaserReady,
+                    StatusListening if layout.laser_pointer => LaserListening,
+                    _ => key,
+                };
                 self.wrapped(
                     &mut p,
                     layout.status,

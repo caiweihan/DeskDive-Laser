@@ -325,7 +325,7 @@ impl Driver for Win32Desktop {
     }
 
     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
-        input::events()
+        input::events(self.core.laser.session().cloned())
     }
 
     fn caps(&self) -> Capabilities {

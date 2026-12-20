@@ -10,6 +10,10 @@ pub mod diagnostics;
 pub mod frame;
 pub mod host;
 pub mod i18n;
+// Run the shared gesture and rendering tests even without a native adapter.
+#[cfg(any(test, target_os = "windows"))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod laser;
 pub mod mcp;
 pub mod models;
 pub mod overlay;

@@ -868,7 +868,14 @@ impl Owner {
             }
             item
         });
-        let events = self.models.brain.open(ctx, inputs.boxed());
+        let open = || self.models.brain.open(ctx, inputs.boxed());
+        #[cfg(target_os = "windows")]
+        let events = match self.desktop.laser_pointer().and_then(|cap| cap.session()) {
+            Some(p) => crate::laser::OPENING.sync_scope(p.clone(), open),
+            None => open(),
+        };
+        #[cfg(not(target_os = "windows"))]
+        let events = open();
         Dialogue {
             playing: None,
             epoch: None,

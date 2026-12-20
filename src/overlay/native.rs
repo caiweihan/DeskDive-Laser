@@ -174,7 +174,20 @@ impl NativeOverlay {
     }
 
     pub fn with_options(options: HudOptions) -> ResultOf<Self> {
-        Self::start(Windows::new, options)
+        #[cfg(target_os = "windows")]
+        let create = || Windows::new(None);
+        #[cfg(not(target_os = "windows"))]
+        let create = Windows::new;
+        Self::start(create, options)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn with_pointer(
+        options: HudOptions,
+        cap: &crate::desktop::LaserPointer,
+    ) -> ResultOf<Self> {
+        let pointer = cap.bind();
+        Self::start(move || Windows::new(Some(pointer)), options)
     }
 
     #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -859,17 +872,25 @@ impl<S: Surfaces> Hud<S> {
                 self.record_strategy(strategy);
                 let hide = strategy == CaptureStrategy::Hide;
                 self.captures.push(hide);
+                #[cfg(target_os = "windows")]
+                if self.captures.len() == 1 {
+                    self.windows.capture_pointer(true)?;
+                }
                 if hide {
                     self.hide()?;
                 }
                 Ok(())
             }
             Command::Restore => {
-                if self
+                let restore = self
                     .captures
                     .pop()
-                    .unwrap_or(self.deferred || self.pending_remap || self.hidden > 0)
-                {
+                    .unwrap_or(self.deferred || self.pending_remap || self.hidden > 0);
+                #[cfg(target_os = "windows")]
+                if self.captures.is_empty() {
+                    self.windows.capture_pointer(false)?;
+                }
+                if restore {
                     self.restore()?;
                 }
                 Ok(())

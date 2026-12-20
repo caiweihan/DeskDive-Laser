@@ -3,12 +3,18 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc;
 
+use crate::laser;
 use tokio::sync::broadcast;
 use windows_sys::Win32::{
     Foundation::{LRESULT, POINT, WAIT_FAILED, WPARAM},
     System::LibraryLoader::GetModuleHandleW,
-    UI::Input::KeyboardAndMouse::*,
+    UI::Input::{
+        GetRawInputData, KeyboardAndMouse::*, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE,
+        RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE,
+        RegisterRawInputDevices,
+    },
 };
+use windows_sys::core::w;
 
 use super::*;
 use win32_plan::{
@@ -290,6 +296,7 @@ struct Watch {
     tx: broadcast::Sender<Result<InputEvent, String>>,
     cursor: Cell<POINT>,
     escape_down: Cell<bool>,
+    pointing: Option<Pointing>,
 }
 
 // Both low-level hooks execute on the thread which installed them. Keep
@@ -303,6 +310,121 @@ fn source(flags: u32, injected: u32, marker: usize) -> InputSource {
         InputSource::Synthetic
     } else {
         InputSource::Physical
+    }
+}
+
+// WM_INPUT supplies independent physical travel even if the agent
+// changes its cursor position during a stroke.
+struct RawMouse(HWND);
+impl RawMouse {
+    fn register() -> io::Result<Self> {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        };
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        if !Self::set(hwnd, RIDEV_INPUTSINK) {
+            let error = io::Error::last_os_error();
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+            return Err(error);
+        }
+        Ok(Self(hwnd))
+    }
+    fn set(hwnd: HWND, flags: u32) -> bool {
+        let device = RAWINPUTDEVICE {
+            usUsagePage: 1,
+            usUsage: 2,
+            dwFlags: flags,
+            hwndTarget: hwnd,
+        };
+        unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
+    }
+    fn handle(lp: LPARAM, p: &Pointing) {
+        let mut input = RAWINPUT::default();
+        let mut size = size_of::<RAWINPUT>() as u32;
+        let len = unsafe {
+            GetRawInputData(
+                lp as _,
+                RID_INPUT,
+                (&mut input as *mut RAWINPUT).cast(),
+                &mut size,
+                size_of::<RAWINPUTHEADER>() as u32,
+            )
+        };
+        if len != size_of::<RAWINPUT>() as u32
+            || input.header.dwType != RIM_TYPEMOUSE
+            || input.header.hDevice.is_null()
+        {
+            return;
+        }
+        let mouse = unsafe { input.data.mouse };
+        if mouse.usFlags & MOUSE_MOVE_ABSOLUTE != 0
+            || mouse.ulExtraInformation == MARKER as u32
+            || (mouse.lLastX == 0 && mouse.lLastY == 0)
+        {
+            return;
+        }
+        p.travel.borrow_mut().raw = true;
+        p.pointer.motion(mouse.lLastX, mouse.lLastY);
+    }
+}
+impl Drop for RawMouse {
+    fn drop(&mut self) {
+        Self::set(null_mut(), RIDEV_REMOVE);
+        unsafe {
+            DestroyWindow(self.0);
+        }
+    }
+}
+
+// If suppression also blocks WM_INPUT, each rejected proposal starts
+// at the stationary cursor, not at the previous rejected proposal.
+#[derive(Default)]
+struct Travel {
+    raw: bool,
+    first: Option<std::time::Instant>,
+    pending: (i32, i32),
+}
+impl Travel {
+    fn fallback(
+        &mut self,
+        origin: POINT,
+        proposed: POINT,
+        now: std::time::Instant,
+    ) -> Option<(i32, i32)> {
+        if self.raw {
+            return None;
+        }
+        let (x, y) = laser::pixel_delta((origin.x, origin.y), (proposed.x, proposed.y));
+        self.pending.0 = self.pending.0.saturating_add(x);
+        self.pending.1 = self.pending.1.saturating_add(y);
+        self.first.get_or_insert(now);
+        self.take_pending(now)
+    }
+    fn take_pending(&mut self, now: std::time::Instant) -> Option<(i32, i32)> {
+        if self.raw
+            || self.pending == (0, 0)
+            || now.duration_since(self.first?) < std::time::Duration::from_millis(40)
+        {
+            return None;
+        }
+        Some(std::mem::take(&mut self.pending))
     }
 }
 
@@ -393,26 +515,219 @@ impl Watch {
     }
 }
 
+// Check the foreground process on key-down. A focus change invalidates the
+// gesture even if the new window would also be safe.
+fn ordinary_foreground() -> Option<HWND> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0;
+        if hwnd.is_null() || GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == 0 {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut token = null_mut();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        CloseHandle(process);
+        if opened == 0 {
+            return None;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        );
+        CloseHandle(token);
+        (ok != 0 && elevation.TokenIsElevated == 0 && hwnd == GetForegroundWindow()).then_some(hwnd)
+    }
+}
+
+struct Pointing {
+    pointer: Arc<laser::Pointer>,
+    foreground: Cell<HWND>,
+    down: Cell<bool>,
+    travel: std::cell::RefCell<Travel>,
+}
+
+impl Pointing {
+    fn new(pointer: Arc<laser::Pointer>) -> Option<Self> {
+        // Reserve the shortcut without swallowing the low-level key events.
+        // This lets GetAsyncKeyState independently detect a lost key-up.
+        if unsafe { RegisterHotKey(null_mut(), 8, MOD_NOREPEAT, VK_F8.into()) } == 0 {
+            eprintln!(
+                "Laser pointer unavailable: cannot reserve F8 ({})",
+                io::Error::last_os_error()
+            );
+            return None;
+        }
+        Some(Self {
+            pointer,
+            foreground: Cell::default(),
+            down: Cell::default(),
+            travel: Default::default(),
+        })
+    }
+
+    fn valid(&self) -> bool {
+        if !self.down.get() {
+            return false;
+        }
+        self.check_hold(
+            unsafe { GetForegroundWindow() },
+            unsafe { GetAsyncKeyState(VK_F8.into()) } < 0,
+        )
+    }
+
+    fn check_hold(&self, foreground: HWND, held: bool) -> bool {
+        if foreground.is_null() || foreground != self.foreground.get() {
+            self.pointer.cancel();
+            return false;
+        }
+        self.pointer.confirm_hold(held)
+    }
+
+    fn key(&self, event: &KBDLLHOOKSTRUCT) -> bool {
+        if source(event.flags, LLKHF_INJECTED, event.dwExtraInfo) != InputSource::Physical {
+            return false;
+        }
+        let down = event.flags & LLKHF_UP == 0;
+        if event.vkCode != u32::from(VK_F8) {
+            if down {
+                self.pointer.cancel();
+            }
+            return false;
+        }
+        if self.down.replace(down) == down {
+            return true;
+        }
+        if !down {
+            if sync_cursor().is_some() && unsafe { GetForegroundWindow() } == self.foreground.get()
+            {
+                self.pointer.release();
+            } else {
+                self.pointer.cancel();
+            }
+            return true;
+        }
+        let busy = [
+            VK_LBUTTON,
+            VK_RBUTTON,
+            VK_MBUTTON,
+            VK_XBUTTON1,
+            VK_XBUTTON2,
+            VK_SHIFT,
+            VK_CONTROL,
+            VK_MENU,
+            VK_LWIN,
+            VK_RWIN,
+        ]
+        .iter()
+        .any(|&k| unsafe { GetAsyncKeyState(k.into()) } < 0);
+        if !busy
+            && let Some(hwnd) = ordinary_foreground()
+            && let Ok(pixels) = PhysicalPixels::enter()
+            && let Ok(bounds) = pixels.workspace()
+            && let Some(p) = sync_cursor()
+        {
+            self.foreground.set(hwnd);
+            self.travel.replace(Travel::default());
+            return self.pointer.arm(p.x, p.y, bounds);
+        }
+        false
+    }
+
+    fn redirect(&self, watch: &Watch, message: u32, event: &MSLLHOOKSTRUCT) -> bool {
+        if source(
+            event.flags,
+            LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED,
+            event.dwExtraInfo,
+        ) != InputSource::Physical
+        {
+            return false;
+        }
+        if message != WM_MOUSEMOVE {
+            self.pointer.cancel();
+            return false;
+        }
+        if !self.valid() || watch.tx.receiver_count() == 0 {
+            return false;
+        }
+        if let Some((dx, dy)) = self.travel.borrow_mut().fallback(
+            watch.cursor.get(),
+            event.pt,
+            std::time::Instant::now(),
+        ) {
+            return self.pointer.motion(dx, dy);
+        }
+        self.pointer.active()
+    }
+}
+
+impl Drop for Pointing {
+    fn drop(&mut self) {
+        self.pointer.cancel();
+        unsafe {
+            UnregisterHotKey(null_mut(), 8);
+        }
+    }
+}
+
 unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        WATCH.with(|watch| {
-            if let Some(watch) = watch.get() {
-                watch.on_mouse(wp as u32, unsafe { &*(lp as *const MSLLHOOKSTRUCT) });
+        let event = unsafe { &*(lp as *const MSLLHOOKSTRUCT) };
+        if WATCH.with(|slot| {
+            let Some(watch) = slot.get() else {
+                return false;
+            };
+            if watch
+                .pointing
+                .as_ref()
+                .is_some_and(|p| p.redirect(watch, wp as u32, event))
+            {
+                return true;
             }
-        });
+            watch.on_mouse(wp as u32, event);
+            false
+        }) {
+            return 1;
+        }
     }
     unsafe { CallNextHookEx(null_mut(), code, wp, lp) }
 }
 
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        WATCH.with(|watch| {
-            if let Some(watch) = watch.get() {
-                watch.on_key(unsafe { &*(lp as *const KBDLLHOOKSTRUCT) });
+        let event = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
+        WATCH.with(|slot| {
+            if let Some(watch) = slot.get()
+                && !watch.pointing.as_ref().is_some_and(|p| p.key(event))
+            {
+                watch.on_key(event);
             }
         });
     }
     unsafe { CallNextHookEx(null_mut(), code, wp, lp) }
+}
+
+fn sync_cursor() -> Option<POINT> {
+    let p = PhysicalPixels::enter().ok()?.cursor().ok()?;
+    WATCH.with(|watch| {
+        if let Some(watch) = watch.get() {
+            watch.cursor.set(p);
+        }
+    });
+    Some(p)
 }
 
 pub(super) struct Hooks([HHOOK; 2]);
@@ -448,6 +763,7 @@ impl Drop for Hooks {
 fn watch(
     tx: &broadcast::Sender<Result<InputEvent, String>>,
     ready: mpsc::SyncSender<()>,
+    pointer: Option<Arc<laser::Pointer>>,
 ) -> io::Result<()> {
     let pixels = PhysicalPixels::enter()?;
     let cursor = pixels.cursor()?;
@@ -456,8 +772,16 @@ fn watch(
             tx: tx.clone(),
             cursor: Cell::new(cursor),
             escape_down: Cell::new(false),
+            pointing: pointer.and_then(Pointing::new),
         });
     });
+    let _raw = if WATCH.with(|s| s.get().is_some_and(|w| w.pointing.is_some())) {
+        RawMouse::register()
+            .map_err(|e| eprintln!("[Laser] Raw mouse unavailable: {e}"))
+            .ok()
+    } else {
+        None
+    };
     let _hooks = Hooks::install()?;
     let _ = ready.send(());
     let mut msg = MSG::default();
@@ -474,20 +798,43 @@ fn watch(
                 if msg.message == WM_QUIT {
                     return Ok(());
                 }
+                if msg.message == WM_INPUT {
+                    WATCH.with(|s| {
+                        if let Some(p) = s.get().and_then(|w| w.pointing.as_ref())
+                            && p.valid()
+                        {
+                            RawMouse::handle(msg.lParam, p);
+                        }
+                    });
+                }
                 DispatchMessageW(&msg);
             }
         }
+        WATCH.with(|s| {
+            if let Some(p) = s.get().and_then(|w| w.pointing.as_ref())
+                && p.valid()
+                && let Some((dx, dy)) = p
+                    .travel
+                    .borrow_mut()
+                    .take_pending(std::time::Instant::now())
+            {
+                p.pointer.motion(dx, dy);
+            }
+        });
     }
     Ok(())
 }
 
-pub(super) fn events() -> BoxStream<'static, Result<InputEvent, DesktopError>> {
+pub(super) fn events(
+    pointer: Option<Arc<laser::Pointer>>,
+) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
     let (tx, rx) = broadcast::channel(512);
     let (ready, installed) = mpsc::sync_channel(1);
     let thread = std::thread::Builder::new()
         .name("deskdive-input".into())
         .spawn(move || {
-            if let Err(error) = watch(&tx, ready) {
+            let result = watch(&tx, ready, pointer);
+            if let Err(error) = result {
                 let _ = tx.send(Err(error.to_string()));
             }
         });
@@ -509,6 +856,89 @@ pub(super) fn events() -> BoxStream<'static, Result<InputEvent, DesktopError>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointing_fails_closed_and_never_consumes_takeover_events() {
+        let pointer = crate::desktop::LaserPointer::default().bind();
+        pointer.set_wake(Some(Arc::new(|| {})));
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        };
+        let hwnd = std::ptr::dangling_mut();
+        let pointing = Pointing {
+            pointer: pointer.clone(),
+            down: Cell::new(false),
+            foreground: Cell::new(hwnd),
+            travel: Default::default(),
+        };
+        let watch = Watch {
+            tx: broadcast::channel(1).0,
+            cursor: Cell::default(),
+            escape_down: Cell::default(),
+            pointing: None,
+        };
+        for (focus, held) in [(null_mut(), true), (hwnd, false)] {
+            assert!(pointer.begin(10, 10, bounds));
+            assert!(!pointing.check_hold(focus, held));
+            assert!(pointer.video().is_none());
+        }
+        for msg in [
+            WM_LBUTTONDOWN,
+            WM_RBUTTONDOWN,
+            WM_MOUSEWHEEL,
+            WM_MOUSEHWHEEL,
+        ] {
+            assert!(pointer.begin(10, 10, bounds));
+            assert!(!pointing.redirect(&watch, msg, &MSLLHOOKSTRUCT::default()));
+            assert!(!pointer.active());
+        }
+        let mut key = KBDLLHOOKSTRUCT {
+            vkCode: VK_F8.into(),
+            flags: LLKHF_INJECTED,
+            ..Default::default()
+        };
+        assert!(!pointing.key(&key));
+        assert!(!pointer.active());
+        for vk in [VK_ESCAPE, VK_SPACE] {
+            assert!(pointer.begin(10, 10, bounds));
+            key.flags = 0;
+            key.vkCode = vk.into();
+            assert!(!pointing.key(&key));
+            assert!(!pointer.active());
+        }
+        assert!(pointer.begin(10, 10, bounds));
+        drop(pointing);
+        assert!(!pointer.active());
+    }
+
+    #[test]
+    fn laser_keeps_moving_while_cursor_is_fixed() {
+        let start = std::time::Instant::now();
+        let mut travel = Travel::default();
+        let fixed = POINT { x: 400, y: 300 };
+        let mut distance = 0;
+        for n in 0..100 {
+            if let Some((dx, _)) = travel.fallback(
+                fixed,
+                POINT { x: 402, y: 300 },
+                start + std::time::Duration::from_millis(n),
+            ) {
+                distance += dx;
+            }
+        }
+        assert_eq!(distance, 200);
+        let moved = POINT { x: 1500, y: 800 };
+        let now = start + std::time::Duration::from_secs(1);
+        assert_eq!(
+            travel.fallback(moved, POINT { x: 1498, y: 800 }, now),
+            Some((-2, 0))
+        );
+        travel.raw = true;
+        assert_eq!(travel.fallback(fixed, moved, now), None);
+    }
 
     #[test]
     fn injected_flags_and_own_marker_each_identify_synthetic_events() {
@@ -586,6 +1016,7 @@ mod tests {
             tx,
             cursor: Cell::default(),
             escape_down: Cell::new(false),
+            pointing: None,
         };
         let mut event = KBDLLHOOKSTRUCT {
             vkCode: u32::from(VK_ESCAPE),

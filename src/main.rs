@@ -292,7 +292,7 @@ async fn launch(
     let overlay: Arc<dyn Overlay> = if headless {
         Arc::new(overlay::NoopOverlay::new())
     } else {
-        overlay::platform_overlay_with_options(hud.clone())?
+        overlay::platform_overlay_for_desktop(hud.clone(), desktop.as_ref())?
     };
     let (audio, recording) = if resident || matches!(command, Command::Run { .. }) {
         let audio_tap = audio::AudioTap::new();

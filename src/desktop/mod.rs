@@ -26,6 +26,8 @@ pub mod win32_plan;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
+#[cfg(target_os = "windows")]
+pub use crate::laser::LaserPointer;
 pub use driver::FRAME_HISTORY_BYTES;
 use driver::{DesktopCore, Driver};
 pub use fake::FakeDesktop;
@@ -148,6 +150,11 @@ pub trait DesktopBackend: Send + Sync {
     fn events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>>;
     fn release_all_inputs(&self) -> BoxFuture<'_, Result<(), DesktopError>>;
     fn capabilities(&self) -> Capabilities;
+    /// Only a backend that can isolate physical motion may offer pointing.
+    #[cfg(target_os = "windows")]
+    fn laser_pointer(&self) -> Option<&LaserPointer> {
+        None
+    }
     /// Native shortcut for pasting the current clipboard contents.
     fn paste_chord(&self) -> Vec<String> {
         ctrl_v()

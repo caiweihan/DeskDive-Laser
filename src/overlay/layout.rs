@@ -193,6 +193,8 @@ pub struct PillLayout {
     pub(super) host: Rect,
     pub(super) locale: Locale,
     pub(super) muted: bool,
+    #[cfg(target_os = "windows")]
+    pub(super) laser_pointer: bool,
     pub(super) recording: Option<RecordingMark>,
     live_width: u32,
 }
@@ -341,6 +343,8 @@ impl PillLayout {
             permission: None,
             locale: options.locale,
             muted: false,
+            #[cfg(target_os = "windows")]
+            laser_pointer: options.laser_pointer,
             recording: None,
             live_width: 0,
         };
@@ -379,6 +383,11 @@ impl PillLayout {
             ];
             if stopped {
                 labels.fill(StatusStopped);
+            }
+            #[cfg(target_os = "windows")]
+            if !stopped && options.laser_pointer {
+                labels[0] = LaserReady;
+                labels[1] = LaserListening;
             }
             let longest = labels
                 .iter()

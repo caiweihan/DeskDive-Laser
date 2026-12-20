@@ -242,6 +242,12 @@ impl Owner {
         state: SessionState,
         cause: ControlError,
     ) -> Result<(), ControlError> {
+        #[cfg(target_os = "windows")]
+        if matches!(state, Paused | Terminated | Editing | Ready)
+            && let Some(pointer) = self.desktop.laser_pointer().and_then(|cap| cap.session())
+        {
+            pointer.cancel();
+        }
         if matches!(state, Paused | Terminated | Editing) {
             self.authority.revoke();
             self.voice_grant = None;

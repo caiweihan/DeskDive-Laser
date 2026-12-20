@@ -480,6 +480,22 @@ async fn display(
             "",
         );
     }
+    if hud.laser_pointer {
+        #[cfg(target_os = "windows")]
+        let available = monitoring && desktop.laser_pointer().is_some();
+        #[cfg(not(target_os = "windows"))]
+        let available = false;
+        report.check(
+            "Laser pointer",
+            available,
+            if available {
+                "available"
+            } else {
+                "unavailable"
+            },
+            "Requires Windows low-level input hooks and a native HUD.",
+        );
+    }
     let overlay = overlay::platform_overlay_with_options(hud)?;
     overlay
         .present_hud(

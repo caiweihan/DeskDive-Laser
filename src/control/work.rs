@@ -6,6 +6,10 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     desktop::Primitive,
     models::{Check, Ctx, Decider, Motor, MotorGoal, OsPredicate, Verify, motor::telemetry},
+    overlay::{
+        ConfirmPreview, HudContext, HudPresentation, PillState, ReviewPrompt, Scene,
+        TrustedPresentation,
+    },
 };
 
 use super::owner::session::Location;
@@ -88,6 +92,34 @@ impl Work {
             }
             result = future => result.map_err(Into::into),
         }
+    }
+
+    pub(super) async fn present_review(
+        &self,
+        mut scene: Scene,
+        mut context: HudContext,
+        mut prompt: ReviewPrompt,
+        preview: Option<ConfirmPreview>,
+        timeout: Duration,
+    ) -> Result<(), ControlError> {
+        scene.shapes.clear();
+        self.wait(self.overlay.present_trusted(
+            scene.clone(),
+            context.clone(),
+            TrustedPresentation::DesktopReview {
+                prompt: prompt.clone(),
+                preview: preview.clone(),
+            },
+        ))
+        .await?;
+        // The trusted slot has acknowledged the draw. Synchronize its immutable
+        // countdown with the owner, keeping the same target and presentation ID
+        // so the native 250 ms settle guard is neither bypassed nor restarted.
+        prompt.deadline = Instant::now() + timeout;
+        scene.pill = PillState::Reviewing(prompt.clone());
+        context.presentation =
+            HudPresentation::Trusted(TrustedPresentation::DesktopReview { prompt, preview });
+        self.wait(self.overlay.present_hud(scene, context)).await
     }
 
     pub(super) async fn capture_raw(
@@ -355,13 +387,43 @@ impl Work {
         self.drive(before, goal).await.map(Ok)
     }
 
+    /// Refresh the live foreground observation whenever `before` appears to
+    /// match the requested window (whether `before` came from cache or from
+    /// before async `list_windows()`), updating `Owner`'s progress baseline so
+    /// subsequent activation compares live pre-activation against post-activation.
+    async fn confirm_already_focused(
+        &mut self,
+        before: &mut Observation,
+        before_out: Option<&mut Observation>,
+        started_at: Instant,
+        matches: impl Fn(&Observation) -> bool,
+    ) -> Result<Option<ResultMsg>, ControlError> {
+        if !matches(before) {
+            return Ok(None);
+        }
+        *before = self.capture(self.capture_request.clone()).await?;
+        if let Some(baseline) = before_out {
+            *baseline = before.clone();
+        }
+        Ok(matches(before).then(|| {
+            ResultMsg::Verified(Evidence {
+                observation_id: before.observation_id,
+                verdict: Verdict::Confirmed {
+                    reason: "Window already focused".into(),
+                },
+                elapsed: started_at.elapsed(),
+            })
+        }))
+    }
+
     pub async fn execute(
         &mut self,
         update: Update,
         instant: bool,
         pin: Option<&ResolvedAction>,
+        before_out: Option<&mut Observation>,
     ) -> Result<ResultMsg, ControlError> {
-        telemetry::scope_motion(self.execute_inner(update, instant, pin)).await
+        telemetry::scope_motion(self.execute_inner(update, instant, pin, before_out)).await
     }
 
     async fn execute_inner(
@@ -369,6 +431,7 @@ impl Work {
         update: Update,
         instant: bool,
         pin: Option<&ResolvedAction>,
+        before_out: Option<&mut Observation>,
     ) -> Result<ResultMsg, ControlError> {
         if self.ctx.cancellation_token.is_cancelled() {
             return Err(ModelError::Cancelled.into());
@@ -439,9 +502,10 @@ impl Work {
         } else {
             self.before().await?
         };
-        let id = before.observation_id;
+        let mut id = before.observation_id;
         let started_at = Instant::now();
         let mut predicate = None;
+        let mut resolved_window_id: Option<String> = None;
         let mut grounded = false;
         let mut effect = String::new();
         let (receipt, target_roi) = match update {
@@ -462,20 +526,86 @@ impl Work {
                         };
                         (self.apply(&before, primitive).await?, None)
                     }
-                    "focus_window" if native::focused(&before, &target) => {
-                        return Ok(ResultMsg::Verified(Evidence {
-                            observation_id: id,
-                            verdict: Verdict::Confirmed {
-                                reason: "Window already focused".into(),
-                            },
-                            elapsed: started_at.elapsed(),
-                        }));
-                    }
-                    name @ ("open_url" | "launch_app" | "focus_window") => {
-                        self.wait(native::launch(name, &target)).await?;
-                        if name == "focus_window" {
+                    "focus_window" => {
+                        native::validate_focus_target(&target)?;
+                        if let Some(candidates) = self.wait(self.desktop.list_windows()).await? {
+                            match crate::desktop::focus::pick_focus_window(&candidates, &target) {
+                                crate::desktop::FocusMatch::Unique(chosen) => {
+                                    if let Some(confirmed) = self
+                                        .confirm_already_focused(
+                                            &mut before,
+                                            before_out,
+                                            started_at,
+                                            |obs| {
+                                                obs.active_window.as_ref().is_some_and(|active| {
+                                                    active.id.eq_ignore_ascii_case(&chosen.id)
+                                                })
+                                            },
+                                        )
+                                        .await?
+                                    {
+                                        return Ok(confirmed);
+                                    }
+                                    id = before.observation_id;
+                                    let activated = self
+                                        .wait(self.desktop.focus_window_by_id(&chosen.id))
+                                        .await?;
+                                    if !activated {
+                                        // The exact-ID check below reports the real
+                                        // outcome, so a fallback that exits non-zero
+                                        // (AppActivate sometimes does after it has
+                                        // focused the window) must not end the step.
+                                        // Cancellation and deadline errors still do.
+                                        match self
+                                            .wait(native::launch("focus_window", &chosen.title))
+                                            .await
+                                        {
+                                            Ok(())
+                                            | Err(ControlError::Desktop(DesktopError::Backend(
+                                                _,
+                                            ))) => {}
+                                            Err(error) => return Err(error),
+                                        }
+                                    }
+                                    resolved_window_id = Some(chosen.id.clone());
+                                }
+                                crate::desktop::FocusMatch::Ambiguous(matches) => {
+                                    return Ok(ResultMsg::Failed(
+                                        crate::desktop::focus::format_ambiguous(&target, &matches),
+                                    ));
+                                }
+                                crate::desktop::FocusMatch::None => {
+                                    return Err(DesktopError::Backend(format!(
+                                        "focus_window failed: no window matches \"{target}\""
+                                    ))
+                                    .into());
+                                }
+                            }
+                        } else {
+                            if let Some(confirmed) = self
+                                .confirm_already_focused(
+                                    &mut before,
+                                    before_out,
+                                    started_at,
+                                    |obs| native::focused(obs, &target),
+                                )
+                                .await?
+                            {
+                                return Ok(confirmed);
+                            }
+                            id = before.observation_id;
+                            self.wait(native::launch("focus_window", &target)).await?;
                             predicate = Some(OsPredicate::WindowTitleContains(target));
                         }
+                        let receipt = Receipt {
+                            observation_id: id,
+                            started_at,
+                            completed_at: Instant::now(),
+                        };
+                        (receipt, None)
+                    }
+                    name @ ("open_url" | "launch_app") => {
+                        self.wait(native::launch(name, &target)).await?;
                         let receipt = Receipt {
                             observation_id: id,
                             started_at,
@@ -559,7 +689,9 @@ impl Work {
             predicate,
             stop_condition: None,
         };
-        let verdict = if let Some(OsPredicate::WindowTitleContains(target)) = &check.predicate
+        let verdict = if let Some(expected_id) = resolved_window_id.as_deref() {
+            native::verify_focused_window_id(&check.after, expected_id)
+        } else if let Some(OsPredicate::WindowTitleContains(target)) = &check.predicate
             && native::focused(&check.after, target)
         {
             Verdict::Confirmed {

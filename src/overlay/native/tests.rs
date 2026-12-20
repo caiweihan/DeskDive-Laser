@@ -21,6 +21,8 @@ fn scene(pill: PillState) -> Scene {
 
 #[derive(Default)]
 struct TestSurfaces {
+    #[cfg(target_os = "windows")]
+    pointer_hidden: bool,
     excluded: bool,
     visible: bool,
     editing: bool,
@@ -51,6 +53,11 @@ struct TestSurfaces {
 }
 
 impl Surfaces for TestSurfaces {
+    #[cfg(target_os = "windows")]
+    fn capture_pointer(&mut self, capturing: bool) -> ResultOf<()> {
+        self.pointer_hidden = capturing;
+        Ok(())
+    }
     fn take_canvas_reset(&mut self) -> bool {
         std::mem::take(&mut self.canvas_reset)
     }
@@ -267,6 +274,26 @@ fn leaving_the_editor_notifies_control_without_submitting_a_draft() {
         );
         assert!(events.next().now_or_never().is_none());
     }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn recordable_pointer_is_hidden_across_nested_native_captures() {
+    let mut hud = Hud::new(
+        TestSurfaces {
+            excluded: true,
+            ..Default::default()
+        },
+        Events::default(),
+    );
+    hud.present(scene(PillState::Running), true).unwrap();
+    hud.request(Command::Hide).unwrap();
+    hud.request(Command::Hide).unwrap();
+    assert!(hud.windows.pointer_hidden && hud.windows.visible);
+    hud.request(Command::Restore).unwrap();
+    assert!(hud.windows.pointer_hidden);
+    hud.request(Command::Restore).unwrap();
+    assert!(!hud.windows.pointer_hidden);
 }
 
 #[test]
@@ -978,7 +1005,7 @@ fn audit_queued_stop_precedes_dpi_redraw() {
 #[test]
 fn audit_live_stop_is_fixed_in_display_pixels() {
     let mut hud = live_hud();
-    for width in [1920, 320] {
+    for width in [1920, 320, 220] {
         hud.windows.dock = Some(Rect {
             x: -2048,
             y: 117,

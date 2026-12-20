@@ -539,6 +539,7 @@ mod tests {
         wait_timed_out: u32,
         cached_displays: u32,
         newer_status: i64,
+        newest_status: i64,
     }
 
     #[repr(u32)]
@@ -567,6 +568,14 @@ mod tests {
         SkipRestoreAfterHudChange,
         SkipRestoreAfterReplacement,
         SkipStalePublication,
+        MissingDisplay,
+        SkipRestoreAfterNewerFailure,
+        AtDeadline,
+        SingleDisplay,
+        PartialSubmissionTimeout,
+        LookupError,
+        MissingContent,
+        ImageWithError,
     }
 
     #[link(name = "deskdive_capture_fixture", kind = "static")]
@@ -632,12 +641,14 @@ mod tests {
     fn consecutive_batches_release_native_images_on_success_timeout_and_error() {
         use core_graphics::{base::kCGRenderingIntentDefault, data_provider::CGDataProvider};
 
-        for (scenario, status) in [
-            (Scenario::Success, 0),
-            (Scenario::Concurrent, 0),
-            (Scenario::LateImage, 60),
-            (Scenario::DisplayError, 42),
-            (Scenario::LateSignal, 0),
+        for (scenario, status, starts) in [
+            (Scenario::Success, 0, 2),
+            (Scenario::SingleDisplay, 0, 1),
+            (Scenario::Concurrent, 0, 2),
+            (Scenario::LateImage, 60, 2),
+            (Scenario::DisplayError, 42, 2),
+            (Scenario::ImageWithError, 42, 2),
+            (Scenario::LateSignal, 0, 2),
         ] {
             // CGDataProvider releases its Arc when the last image reference is dropped.
             let pixels = Arc::new([0u8; 3 * 3 * 4]);
@@ -660,7 +671,15 @@ mod tests {
             assert_eq!(actual, status);
             assert_eq!(
                 (stats.lookups, stats.starts, stats.excluded),
-                (1, 2, [0, 0])
+                (1, starts, [0, 0])
+            );
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|request| request.image.is_some())
+                    .count(),
+                if status == 0 { starts as usize } else { 0 },
+                "{scenario:?}"
             );
             drop(requests);
             assert_eq!(Arc::strong_count(&pixels), 1);
@@ -757,9 +776,28 @@ mod tests {
     }
 
     #[test]
-    fn a_lookup_timeout_preserves_unused_cached_filters() {
-        let (status, stats, requests) = fixture_capture([1, 2, 0], Scenario::PartialLookupTimeout);
-        assert_eq!(status, 60);
+    fn a_lookup_failure_preserves_unused_cached_filters() {
+        for (scenario, expected) in [
+            (Scenario::PartialLookupTimeout, 60),
+            (Scenario::LookupError, 43),
+            (Scenario::MissingContent, 5),
+        ] {
+            let (status, stats, requests) = fixture_capture([1, 2, 0], scenario);
+            assert_eq!((status, stats.failure), (expected, 0), "{scenario:?}");
+            assert_eq!(
+                (stats.lookups, stats.starts, stats.cached_displays),
+                (2, 2, 0b01),
+                "{scenario:?}"
+            );
+            assert!(requests.iter().all(|request| request.image.is_none()));
+        }
+    }
+
+    #[test]
+    fn a_missing_display_on_a_partial_cache_hit_starts_no_capture() {
+        const ENODEV: i64 = 19;
+        let (status, stats, requests) = fixture_capture([1, 2, 0], Scenario::MissingDisplay);
+        assert_eq!((status, stats.failure), (ENODEV, 2));
         assert_eq!(
             (stats.lookups, stats.starts, stats.cached_displays),
             (2, 2, 0b01)
@@ -769,14 +807,15 @@ mod tests {
 
     #[test]
     fn a_capture_timeout_evicts_only_the_pending_or_failed_display_filters() {
-        for (scenario, failure, cached) in [
-            (Scenario::WarmTimeout, 0, 0b01),
-            (Scenario::WarmReverseTimeout, 0, 0b10),
-            (Scenario::WarmDisplayTimeout, 2, 0b01),
+        for (scenario, failure, starts, cached) in [
+            (Scenario::WarmTimeout, 0, 4, 0b01),
+            (Scenario::WarmReverseTimeout, 0, 4, 0b10),
+            (Scenario::WarmDisplayTimeout, 2, 4, 0b01),
+            (Scenario::PartialSubmissionTimeout, 0, 3, 0b10),
         ] {
             let (status, stats, requests) = fixture_capture([1, 2, 0], scenario);
             assert_eq!((status, stats.failure), (60, failure), "{scenario:?}");
-            assert_eq!((stats.lookups, stats.starts), (1, 4), "{scenario:?}");
+            assert_eq!((stats.lookups, stats.starts), (1, starts), "{scenario:?}");
             assert_eq!(stats.cached_displays, cached, "{scenario:?}");
             assert!(requests.iter().all(|request| request.image.is_none()));
         }
@@ -824,6 +863,19 @@ mod tests {
     }
 
     #[test]
+    fn a_middle_batch_cannot_restore_an_evicted_filter_after_a_newer_failure() {
+        let (status, stats, requests) =
+            fixture_capture([1, 2, 0], Scenario::SkipRestoreAfterNewerFailure);
+        assert_eq!(status, 60);
+        assert_eq!((stats.newer_status, stats.newest_status), (0, 42));
+        assert_eq!(
+            (stats.lookups, stats.starts, stats.cached_displays),
+            (1, 8, 0b01)
+        );
+        assert!(requests.iter().all(|request| request.image.is_none()));
+    }
+
+    #[test]
     fn a_cold_capture_skips_cache_publication_after_the_hud_changes() {
         let (status, stats, _) = fixture_capture([1, 2, 0], Scenario::SkipStalePublication);
         assert_eq!(status, 0);
@@ -854,10 +906,11 @@ mod tests {
     #[test]
     fn capture_fixture_discards_partial_batches() {
         const ETIMEDOUT: i64 = 60;
-        for (scenario, result, counts) in [
-            (Scenario::LateImage, (ETIMEDOUT, 0), (2, 1, 1)),
-            (Scenario::DisplayError, (42, 2), (2, 2, 0)),
-            (Scenario::LateContent, (ETIMEDOUT, 0), (0, 0, 1)),
+        for (scenario, result, counts, wait_timed_out) in [
+            (Scenario::LateImage, (ETIMEDOUT, 0), (2, 1, 1), 1),
+            (Scenario::AtDeadline, (ETIMEDOUT, 0), (2, 2, 0), 0),
+            (Scenario::DisplayError, (42, 2), (2, 2, 0), 0),
+            (Scenario::LateContent, (ETIMEDOUT, 0), (0, 0, 1), 1),
         ] {
             let (status, stats, requests) = fixture_capture([1, 2, 0], scenario);
             assert_eq!((status, stats.failure), result, "{scenario:?}");
@@ -866,7 +919,7 @@ mod tests {
                 counts,
                 "{scenario:?}"
             );
-            assert_eq!(stats.wait_timed_out, u32::from(status == ETIMEDOUT));
+            assert_eq!(stats.wait_timed_out, wait_timed_out, "{scenario:?}");
             assert_eq!(stats.lookups, 1);
             assert!(requests.iter().all(|request| request.image.is_none()));
         }

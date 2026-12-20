@@ -1,5 +1,6 @@
 //! Physical-pixel Win32 desktop. No window handles cross thread boundaries.
 
+mod focus;
 pub(crate) mod gdi;
 mod input;
 mod launcher;
@@ -297,6 +298,10 @@ impl Driver for Win32Desktop {
         input::button(button, pressed)
     }
 
+    fn click_count(&self, count: u8) {
+        input::click_count(count)
+    }
+
     fn wheel(&self, delta: i32) -> Result<(), DesktopError> {
         input::wheel(delta)
     }
@@ -320,10 +325,18 @@ impl Driver for Win32Desktop {
     }
 
     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
-        input::events()
+        input::events(self.core.laser.session().cloned())
     }
 
     fn caps(&self) -> Capabilities {
         self.capabilities
+    }
+
+    async fn list_windows(&self) -> Result<Option<Vec<FocusCandidate>>, DesktopError> {
+        focus::list_windows().await
+    }
+
+    async fn focus_window_by_id(&self, id: &str) -> Result<bool, DesktopError> {
+        focus::focus_window_by_id(id).await
     }
 }

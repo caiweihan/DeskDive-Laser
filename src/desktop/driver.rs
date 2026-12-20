@@ -71,6 +71,17 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn capture_backend(&self) -> Option<&'static str> {
         None
     }
+    fn list_windows(
+        &self,
+    ) -> impl Future<Output = Result<Option<Vec<FocusCandidate>>, DesktopError>> + Send {
+        async { Ok(None) }
+    }
+    fn focus_window_by_id(
+        &self,
+        _id: &str,
+    ) -> impl Future<Output = Result<bool, DesktopError>> + Send {
+        async { Ok(false) }
+    }
     fn record(&self, _primitive: Primitive) {}
 }
 
@@ -87,6 +98,8 @@ pub(super) async fn type_chars(
 
 #[derive(Default)]
 pub(super) struct DesktopCore {
+    #[cfg(target_os = "windows")]
+    pub(super) laser: LaserPointer,
     history: Mutex<VecDeque<Slot>>,
     sequence: AtomicU64,
     actions: tokio::sync::Mutex<()>,
@@ -176,6 +189,14 @@ impl DesktopCore {
 }
 
 fn observe(driver: &impl Driver, request: CaptureRequest) -> Result<Observation, DesktopError> {
+    observe_inner(driver, request, true)
+}
+
+fn observe_inner(
+    driver: &impl Driver,
+    request: CaptureRequest,
+    publish: bool,
+) -> Result<Observation, DesktopError> {
     let monitors = driver.monitors()?;
     let bounds = CoordinateMapper::new(monitors.clone())?.bounds(request.monitor_id.as_deref())?;
     let (w, h) = request.max_size.unwrap_or((bounds.width, bounds.height));
@@ -194,7 +215,11 @@ fn observe(driver: &impl Driver, request: CaptureRequest) -> Result<Observation,
             point: NormPoint::from_pixel(bounds, x, y).ok()?,
             left,
             right,
-            scroll: driver.core().scroll.swap(0, Ordering::Relaxed),
+            scroll: if publish {
+                driver.core().scroll.swap(0, Ordering::Relaxed)
+            } else {
+                driver.core().scroll.load(Ordering::Relaxed)
+            },
         })
     });
     let frame = if frame.width() > w || frame.height() > h {
@@ -210,6 +235,17 @@ fn observe(driver: &impl Driver, request: CaptureRequest) -> Result<Observation,
     } else {
         frame
     };
+    if !publish {
+        return Ok(Observation {
+            observation_id: 0,
+            captured_at,
+            bounds,
+            frame: Arc::new(frame),
+            monitors,
+            active_window,
+            pointer,
+        });
+    }
     let core = driver.core();
     let mut history = core.history.lock().unwrap();
     let obs = Observation {
@@ -450,6 +486,14 @@ impl<D: Driver> Action<'_, D> {
                     ActionPacing::Standard => (24, 16),
                     ActionPacing::Fast => (4, 4),
                 };
+                #[cfg(target_os = "windows")]
+                let _guard = self
+                    .driver
+                    .core()
+                    .laser
+                    .session()
+                    .filter(|_| self.pacing == ActionPacing::Calm)
+                    .map(|pointer| pointer.suspend());
                 let mut next_press = Instant::now() + Duration::from_millis(hover);
                 for i in 1..=*count {
                     self.wait_until(next_press).await?;
@@ -534,6 +578,18 @@ impl<D: Driver> DesktopBackend for D {
         })
     }
 
+    fn observe_passive(
+        &self,
+        request: CaptureRequest,
+    ) -> BoxFuture<'_, Result<Observation, DesktopError>> {
+        let driver = self.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || observe_inner(&driver, request, false))
+                .await
+                .map_err(|e| DesktopError::Backend(e.to_string()))?
+        })
+    }
+
     fn apply(
         &self,
         observation_id: u64,
@@ -588,6 +644,16 @@ impl<D: Driver> DesktopBackend for D {
         })
     }
 
+    #[cfg(target_os = "windows")]
+    fn laser_pointer(&self) -> Option<&LaserPointer> {
+        let caps = self.caps();
+        (caps.physical_input_monitoring
+            && caps
+                .intervention
+                .is_some_and(|i| i.source == InterventionSource::Win32LowLevelHook))
+        .then_some(&self.core().laser)
+    }
+
     fn capabilities(&self) -> Capabilities {
         self.caps()
     }
@@ -598,6 +664,15 @@ impl<D: Driver> DesktopBackend for D {
 
     fn capture_backend(&self) -> Option<&'static str> {
         Driver::capture_backend(self)
+    }
+
+    fn list_windows(&self) -> BoxFuture<'_, Result<Option<Vec<FocusCandidate>>, DesktopError>> {
+        Box::pin(Driver::list_windows(self))
+    }
+
+    fn focus_window_by_id(&self, id: &str) -> BoxFuture<'_, Result<bool, DesktopError>> {
+        let id = id.to_owned();
+        Box::pin(async move { Driver::focus_window_by_id(self, &id).await })
     }
 }
 
@@ -664,6 +739,36 @@ mod tests {
         fn caps(&self) -> Capabilities {
             self.desktop.caps()
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_calm_hover_releases_the_pointing_guard() {
+        let driver = FakeDesktop::default();
+        let frame = driver.observe(CaptureRequest::default()).await.unwrap();
+        let pointer = driver.core().laser.bind();
+        pointer.set_wake(Some(Arc::new(|| {})));
+        assert!(pointer.begin(0, 0, frame.bounds));
+        let click = Primitive::Click {
+            point: NormPoint { x: 0., y: 0. },
+            button: MouseButton::Left,
+            count: 1,
+        };
+        let token = CancellationToken::new();
+        let mut action = driver.apply_paced(
+            frame.observation_id,
+            click,
+            ActionPacing::Calm,
+            token.clone(),
+        );
+        assert!(futures::poll!(&mut action).is_pending());
+        assert!(futures::poll!(&mut action).is_pending());
+        assert!(!pointer.active());
+        assert!(!pointer.begin(0, 0, frame.bounds));
+        token.cancel();
+        assert!(action.await.is_err());
+        assert!(pointer.begin(0, 0, frame.bounds));
+        assert!(driver.held_buttons().is_empty());
     }
 
     #[tokio::test]

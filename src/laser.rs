@@ -3,10 +3,7 @@
 use crate::desktop::{Observation, Rect};
 use std::{
     collections::VecDeque,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
@@ -17,18 +14,6 @@ pub(crate) fn pixel_delta(previous: (i32, i32), current: (i32, i32)) -> (i32, i3
         current.0.saturating_sub(previous.0),
         current.1.saturating_sub(previous.1),
     )
-}
-
-// Only a live native HUD may claim F8. Headless sessions never intercept it.
-static ENABLED: AtomicBool = AtomicBool::new(false);
-pub(crate) fn enabled() -> bool {
-    ENABLED.load(Ordering::Acquire)
-}
-pub(crate) fn set_enabled(on: bool) {
-    ENABLED.store(on, Ordering::Release);
-    if !on {
-        cancel();
-    }
 }
 
 const FADE: f32 = 0.85;
@@ -119,28 +104,109 @@ impl Trail {
     }
 }
 
-static TRAIL: Mutex<Trail> = Mutex::new(Trail {
-    bounds: None,
-    points: VecDeque::new(),
-    released: None,
-});
-fn state() -> std::sync::MutexGuard<'static, Trail> {
-    TRAIL.lock().unwrap_or_else(|e| e.into_inner())
+/// Optional per-desktop capability. Only a native HUD can bind it, before
+/// input monitoring starts. No pointer state is allocated in default sessions.
+#[derive(Default)]
+pub struct LaserPointer(OnceLock<Arc<Pointer>>);
+
+impl LaserPointer {
+    pub(crate) fn bind(&self) -> Arc<Pointer> {
+        self.0.get_or_init(Arc::default).clone()
+    }
+
+    pub(crate) fn session(&self) -> Option<&Arc<Pointer>> {
+        self.0.get()
+    }
 }
-pub(crate) fn begin(x: i32, y: i32, bounds: Rect) {
-    state().begin(x, y, bounds, Instant::now());
+
+// Brain::open is synchronous. Pass the handle through that call only, then
+// the live client owns its clone across awaits and connection rotations.
+tokio::task_local! {
+    pub(crate) static OPENING: Arc<Pointer>;
 }
-pub(crate) fn active() -> bool {
-    state().bounds.is_some()
+
+#[derive(Default)]
+pub(crate) struct Pointer(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    trail: Trail,
+    revision: u64,
+    suspended: usize,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
-pub(crate) fn motion(dx: i32, dy: i32) -> bool {
-    state().motion(dx, dy, Instant::now())
+
+impl Pointer {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn set_wake(&self, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+        let mut state = self.state();
+        state.wake = wake;
+        state.trail = Trail::default();
+    }
+
+    pub(crate) fn begin(&self, x: i32, y: i32, bounds: Rect) -> bool {
+        let mut state = self.state();
+        if state.suspended != 0 || state.wake.is_none() || bounds.width == 0 || bounds.height == 0 {
+            return false;
+        }
+        state.trail.begin(x, y, bounds, Instant::now());
+        state.revision = state.revision.wrapping_add(1);
+        let wake = state.wake.clone();
+        drop(state);
+        if let Some(wake) = wake {
+            wake();
+        }
+        true
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.state().trail.bounds.is_some()
+    }
+
+    pub(crate) fn motion(&self, dx: i32, dy: i32) -> bool {
+        let mut state = self.state();
+        if !state.trail.motion(dx, dy, Instant::now()) {
+            return false;
+        }
+        state.revision = state.revision.wrapping_add(1);
+        true
+    }
+
+    pub(crate) fn release(&self) {
+        self.state().trail.release(Instant::now());
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.state().trail = Trail::default();
+    }
+
+    pub(crate) fn suspend(self: &Arc<Self>) -> Suspension {
+        let mut state = self.state();
+        state.suspended += 1;
+        state.trail = Trail::default();
+        Suspension(self.clone())
+    }
+
+    pub(crate) fn local(&self) -> Option<Snapshot> {
+        self.state().trail.snapshot(Instant::now(), false)
+    }
+
+    pub(crate) fn video(&self) -> Option<(u64, Snapshot)> {
+        let state = self.state();
+        Some((state.revision, state.trail.snapshot(Instant::now(), true)?))
+    }
 }
-pub(crate) fn release() {
-    state().release(Instant::now());
-}
-pub(crate) fn cancel() {
-    *state() = Trail::default();
+
+/// A cancelled review or click future drops the guard, too. Resuming still
+/// requires a new physical key-down.
+pub(crate) struct Suspension(Arc<Pointer>);
+impl Drop for Suspension {
+    fn drop(&mut self) {
+        self.0.state().suspended -= 1;
+    }
 }
 
 pub(crate) struct Snapshot {
@@ -148,12 +214,6 @@ pub(crate) struct Snapshot {
     head: Sample,
     time: Instant,
     alpha: f32,
-}
-pub(crate) fn snapshot(video: bool) -> Option<Snapshot> {
-    if !enabled() {
-        return None;
-    }
-    state().snapshot(Instant::now(), video)
 }
 impl Snapshot {
     pub fn layer(&self) -> Option<(Pixmap, Rect)> {
@@ -312,39 +372,25 @@ mod tests {
     }
 
     #[test]
-    fn pointing_on_a_static_desktop_changes_only_the_live_frame() {
-        let original = Observation {
-            observation_id: 1,
-            captured_at: tokio::time::Instant::now(),
-            bounds: SCREEN,
-            frame: Arc::new(image::RgbaImage::from_pixel(
-                1600,
-                900,
-                image::Rgba([32, 32, 32, 255]),
-            )),
-            monitors: vec![],
-            active_window: None,
-            pointer: None,
-        };
-        let mut gate = crate::frame::FrameGate::default();
-        assert!(gate.observe(&original).send_frame);
-        gate.mark_sent(1);
-        assert!(!gate.observe(&original).send_frame);
-        let mut pen = Trail::default();
-        let now = Instant::now();
-        pen.begin(0, 450, SCREEN, now);
-        for x in [400, 800] {
-            pen.motion(400, 0, now);
-            let mut video = original.clone();
-            pen.snapshot(now + Duration::from_secs(4), true)
-                .unwrap()
-                .composite(&mut video, 1024);
-            let pixel = (x - SCREEN.x) as u32;
-            assert!(video.frame.get_pixel(pixel, 450)[0] > 200);
-            assert_eq!(original.frame.get_pixel(pixel, 450)[0], 32);
-            assert!(gate.observe(&video).send_frame);
-            gate.mark_sent(video.observation_id);
-        }
-        assert!(gate.observe(&original).send_frame);
+    fn session_isolation_and_nested_safety_guards_require_a_fresh_press() {
+        let cap = LaserPointer::default();
+        assert!(cap.session().is_none());
+        let p = cap.bind();
+        assert!(!p.begin(0, 10, SCREEN));
+        p.set_wake(Some(Arc::new(|| {})));
+        assert!(p.begin(0, 10, SCREEN));
+        assert!(LaserPointer::default().bind().video().is_none());
+        let confirm = p.suspend();
+        let calm = p.suspend();
+        assert!(!p.active() && p.video().is_none());
+        assert!(!p.motion(1, 2));
+        drop(confirm);
+        assert!(!p.begin(0, 10, SCREEN));
+        drop(calm);
+        assert!(!p.active());
+        assert!(p.begin(0, 10, SCREEN));
+        p.set_wake(None);
+        assert!(!p.active() && p.video().is_none());
+        assert!(!p.begin(0, 10, SCREEN));
     }
 }

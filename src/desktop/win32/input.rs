@@ -580,7 +580,7 @@ impl Pointing {
     }
 
     fn valid(&self) -> bool {
-        if !self.pointer.active() {
+        if !self.down.get() {
             return false;
         }
         self.check_hold(
@@ -590,11 +590,11 @@ impl Pointing {
     }
 
     fn check_hold(&self, foreground: HWND, held: bool) -> bool {
-        if !held || foreground.is_null() || foreground != self.foreground.get() {
+        if foreground.is_null() || foreground != self.foreground.get() {
             self.pointer.cancel();
             return false;
         }
-        true
+        self.pointer.confirm_hold(held)
     }
 
     fn key(&self, event: &KBDLLHOOKSTRUCT) -> bool {
@@ -642,7 +642,7 @@ impl Pointing {
         {
             self.foreground.set(hwnd);
             self.travel.replace(Travel::default());
-            return self.pointer.begin(p.x, p.y, bounds);
+            return self.pointer.arm(p.x, p.y, bounds);
         }
         false
     }
